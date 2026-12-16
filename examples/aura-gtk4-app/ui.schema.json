@@ -1,0 +1,42 @@
+{
+  "projectName": "AuraGtk4App",
+  "framework": "rust-gtk4",
+  "document": {
+    "canvasTitle": "Aura Sistem Kontrolü (GTK4)",
+    "canvasWidth": 420,
+    "canvasHeight": 320,
+    "canvasBackground": "#1E1E1E",
+    "layoutMode": "absolute",
+    "nodes": [
+      {
+        "id": "aura_title",
+        "type": "Heading",
+        "text": "Aura Libadwaita Panel",
+        "x": 24,
+        "y": 24,
+        "width": 320,
+        "height": 34,
+        "properties": { "background": "transparent", "textColor": "#FFFFFF", "borderRadius": 0, "fontSize": 16 },
+        "events": {},
+        "children": [],
+        "visible": true,
+        "enabled": true
+      },
+      {
+        "id": "aura_apply",
+        "type": "Button",
+        "text": "Ayarları Uygula",
+        "x": 24,
+        "y": 84,
+        "width": 170,
+        "height": 38,
+        "properties": { "background": "#3584E4", "textColor": "#FFFFFF", "borderRadius": 8, "fontSize": 13 },
+        "events": { "click": "on_apply_clicked" },
+        "children": [],
+        "visible": true,
+        "enabled": true
+      }
+    ]
+  },
+  "customUserCode": ""
+}

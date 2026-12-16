@@ -1,0 +1,6 @@
+{
+  "name": "Universe Motion Studio",
+  "description": "Visual Studio, Android Studio ve VS Code tasarım dilinde, çift yönlü görsel arayüz tasarımcısı (Web, Masaüstü GTK4/Qt/Slint/WinForms, Mobil) ve yerel BlazeAI destekli tümleşik geliştirme ortamı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

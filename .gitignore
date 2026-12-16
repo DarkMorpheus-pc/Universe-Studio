@@ -1,0 +1,19 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+**/node_modules/
+universe-motion-studio-dec-15-2026-11-04-09-pm/dist/
+
+# Tauri / RPM Packaging
+src-tauri/gen/
+*.rpm
+
+# Test Artifacts & Logs
+tests/desktop/artifacts/
+*.log
+.pytest_cache/
+__pycache__/

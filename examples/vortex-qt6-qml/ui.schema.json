@@ -1,0 +1,42 @@
+{
+  "projectName": "VortexQt6Qml",
+  "framework": "qt6-qml",
+  "document": {
+    "canvasTitle": "Vortex Qt6 Kontrol Merkezi",
+    "canvasWidth": 420,
+    "canvasHeight": 320,
+    "canvasBackground": "#1E222A",
+    "layoutMode": "absolute",
+    "nodes": [
+      {
+        "id": "vortex_title",
+        "type": "Heading",
+        "text": "Vortex Qt6 Quick Panel",
+        "x": 24,
+        "y": 24,
+        "width": 300,
+        "height": 34,
+        "properties": { "background": "transparent", "textColor": "#ECEFF4", "borderRadius": 0, "fontSize": 16 },
+        "events": {},
+        "children": [],
+        "visible": true,
+        "enabled": true
+      },
+      {
+        "id": "vortex_sync_btn",
+        "type": "Button",
+        "text": "Servisi Senkronize Et",
+        "x": 24,
+        "y": 80,
+        "width": 170,
+        "height": 38,
+        "properties": { "background": "#3584E4", "textColor": "#FFFFFF", "borderRadius": 6, "fontSize": 13 },
+        "events": { "click": "onSyncClicked" },
+        "children": [],
+        "visible": true,
+        "enabled": true
+      }
+    ]
+  },
+  "customUserCode": ""
+}

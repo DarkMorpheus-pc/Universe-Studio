@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Universe Motion Studio",
+  "version": "0.1.0",
+  "identifier": "com.blazeos.universemotionstudio",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../universe-motion-studio-dec-15-2026-11-04-09-pm run dev",
+    "devUrl": "http://localhost:3000",
+    "beforeBuildCommand": "npm --prefix ../universe-motion-studio-dec-15-2026-11-04-09-pm run build",
+    "frontendDist": "../universe-motion-studio-dec-15-2026-11-04-09-pm/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Universe Motion Studio",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["rpm", "deb", "appimage"],
+    "icon": [
+      "icons/icon.png"
+    ],
+    "shortDescription": "Universe Motion Studio (Blaze Studio) IDE",
+    "longDescription": "BlazeOS yerli gelistirme ortami: Rust, Tauri 2, Monaco, Tree-sitter, LSP, GDB ve BlazeAI Motion.",
+    "license": "MIT",
+    "category": "DeveloperTool",
+    "linux": {
+      "rpm": {
+        "depends": ["webkit2gtk4.1", "gtk3", "git"]
+      }
+    }
+  }
+}

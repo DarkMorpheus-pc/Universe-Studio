@@ -1,0 +1,42 @@
+{
+  "projectName": "NexusTsDashboard",
+  "framework": "react-tsx",
+  "document": {
+    "canvasTitle": "Nexus Telemetri Paneli",
+    "canvasWidth": 420,
+    "canvasHeight": 360,
+    "canvasBackground": "#14161B",
+    "layoutMode": "absolute",
+    "nodes": [
+      {
+        "id": "dash_title",
+        "type": "Heading",
+        "text": "Nexus Telemetri Paneli",
+        "x": 28,
+        "y": 24,
+        "width": 340,
+        "height": 36,
+        "properties": { "background": "transparent", "textColor": "#E2E4E8", "borderRadius": 0, "fontSize": 18 },
+        "events": {},
+        "children": [],
+        "visible": true,
+        "enabled": true
+      },
+      {
+        "id": "refresh_btn",
+        "type": "Button",
+        "text": "Metrikleri Yenile",
+        "x": 28,
+        "y": 96,
+        "width": 180,
+        "height": 40,
+        "properties": { "background": "#2B5B84", "textColor": "#FFFFFF", "borderRadius": 6, "fontSize": 13 },
+        "events": { "click": "handleRefresh" },
+        "children": [],
+        "visible": true,
+        "enabled": true
+      }
+    ]
+  },
+  "customUserCode": ""
+}

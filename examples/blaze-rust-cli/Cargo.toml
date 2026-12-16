@@ -1,0 +1,7 @@
+[workspace]
+
+[package]
+name = "blaze_rust_cli"
+version = "0.1.0"
+edition = "2021"
+description = "Profesyonel Rust sistem izleme ve telemetri CLI ornegi"

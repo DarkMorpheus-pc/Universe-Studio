@@ -1,0 +1,80 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --font-sans: "Google Sans Flex", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --editor-font-size: 12.5px;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #181818;
+    color: #cccccc;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #181818;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #333333;
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #454545;
+}
+
+.ide-grid-bg {
+  background-size: 16px 16px;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+}
+
+/* Subtle VS Code / JetBrains Sash Resize Splitters */
+.ide-sash-v {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 120ms ease;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 30;
+}
+
+.ide-sash-v:hover,
+.ide-sash-v[data-active="true"] {
+  background-color: #3b6ea5;
+}
+
+.ide-sash-h {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  transition: background-color 120ms ease;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 30;
+}
+
+.ide-sash-h:hover,
+.ide-sash-h[data-active="true"] {
+  background-color: #3b6ea5;
+}

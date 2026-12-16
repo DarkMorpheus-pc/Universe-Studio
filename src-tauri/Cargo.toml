@@ -1,0 +1,31 @@
+[package]
+name = "universe-studio-tauri"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "universe_studio_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio.workspace = true
+tracing.workspace = true
+universe-blazeai.workspace = true
+universe-core.workspace = true
+universe-debugger.workspace = true
+universe-designer.workspace = true
+universe-fs.workspace = true
+universe-git.workspace = true
+universe-lsp.workspace = true
+universe-plugins.workspace = true
+universe-pty.workspace = true
+universe-toolchain.workspace = true

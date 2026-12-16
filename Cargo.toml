@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/universe-core",
+  "crates/universe-fs",
+  "crates/universe-pty",
+  "crates/universe-git",
+  "crates/universe-lsp",
+  "crates/universe-designer",
+  "crates/universe-blazeai",
+  "crates/universe-debugger",
+  "crates/universe-toolchain",
+  "crates/universe-plugins",
+  "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Universe Motion Studio Contributors"]
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6.0"
+git2 = { version = "0.20", default-features = false }
+libc = "0.2"
+notify = "8.0"
+portable-pty = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.15"
+thiserror = "2.0"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1.11", features = ["v4"] }
+
+universe-core = { path = "crates/universe-core" }
+universe-fs = { path = "crates/universe-fs" }
+universe-pty = { path = "crates/universe-pty" }
+universe-git = { path = "crates/universe-git" }
+universe-lsp = { path = "crates/universe-lsp" }
+universe-designer = { path = "crates/universe-designer" }
+universe-blazeai = { path = "crates/universe-blazeai" }
+universe-debugger = { path = "crates/universe-debugger" }
+universe-toolchain = { path = "crates/universe-toolchain" }
+universe-plugins = { path = "crates/universe-plugins" }

@@ -1,0 +1,19 @@
+[package]
+name = "universe-fs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+universe-core.workspace = true
+universe-designer.workspace = true
+universe-git.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
