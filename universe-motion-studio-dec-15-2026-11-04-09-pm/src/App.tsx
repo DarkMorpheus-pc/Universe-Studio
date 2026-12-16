@@ -43,6 +43,8 @@ import { SettingsModal } from './components/SettingsModal';
 import {
   BlazeMotionCapabilities,
   BlazeStreamTokenEvent,
+  DiscoveredPlugin,
+  formatStudioError,
   FsWatchEvent,
   isTauriRuntime,
   listenStudioEvent,
@@ -437,10 +439,24 @@ export default function App() {
     },
   ]);
 
-  // Tauri 2 Runtime Integration State (Real SDK Probe, Blaze AI Motion, Recent Disk Projects)
+  // Tauri 2 Runtime Integration State (Real SDK Probe, Blaze AI Motion, Recent Disk Projects, Plugins)
   const [defaultProjectsDir, setDefaultProjectsDir] = useState<string>('~/Projects');
   const [recentDiskProjects, setRecentDiskProjects] = useState<RecentProjectEntry[]>([]);
   const [blazeCapabilities, setBlazeCapabilities] = useState<BlazeMotionCapabilities | null>(null);
+  const [installedPlugins, setInstalledPlugins] = useState<DiscoveredPlugin[]>([]);
+
+  const reloadInstalledPlugins = () => {
+    if (!isTauriRuntime()) return;
+    studioApi
+      .pluginsList(project.diskRootPath)
+      .then(setInstalledPlugins)
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    reloadInstalledPlugins();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.diskRootPath, screen]);
 
   useEffect(() => {
     if (isTauriRuntime()) {
@@ -712,42 +728,56 @@ export default function App() {
     );
   };
 
-  const handleInstallMissing = (targetWorkloadIds?: string[]) => {
+  const handleInstallMissing = async (_targetWorkloadIds?: string[]) => {
     if (isInstalling) return;
     setIsInstalling(true);
-    setInstallProgress(15);
-    setInstallStatusText('BlazeOS FireHub yerel paket önbelleği doğrulanıyor...');
+    setInstallProgress(30);
+    setInstallStatusText('Sistem PATH ve yerel SDK / LSP ikilileri taranıyor...');
 
-    setTimeout(() => {
-      setInstallProgress(55);
-      setInstallStatusText('Derleyici başlıkları ve LSP dil sunucuları kuruluyor...');
-    }, 350);
+    if (!isTauriRuntime()) {
+      setInstallProgress(100);
+      setInstallStatusText('Gerçek SDK taraması masaüstü (Tauri 2) çalışma zamanında yapılır.');
+      setIsInstalling(false);
+      return;
+    }
 
-    setTimeout(() => {
-      setInstallProgress(90);
-      setInstallStatusText('Görsel tasarımcı şema bağlayıcıları yapılandırılıyor...');
-    }, 700);
-
-    setTimeout(() => {
+    try {
+      const probed = await studioApi.probeEnvironment();
+      const probedMap = new Map(probed.map((p) => [p.id, p]));
+      const foundCount = probed.filter((p) => p.installed).length;
+      const missingCount = probed.filter((p) => !p.installed).length;
       setWorkloads((prev) =>
         prev.map((w) => {
-          const shouldInstall = targetWorkloadIds
-            ? targetWorkloadIds.includes(w.id)
-            : w.selected;
-          if (!shouldInstall) return w;
+          const nextDeps = w.dependencies.map((d) => {
+            const p = probedMap.get(d.id);
+            if (!p) return d;
+            return {
+              ...d,
+              installed: p.installed,
+              version: p.version || d.version,
+            };
+          });
+          const allRequiredReady = nextDeps
+            .filter((d) => d.required)
+            .every((d) => d.installed);
           return {
             ...w,
-            selected: true,
-            installed: true,
-            dependencies: w.dependencies.map((d) => ({ ...d, installed: true })),
+            installed: allRequiredReady,
+            dependencies: nextDeps,
           };
         })
       );
       setInstallProgress(100);
-      setInstallStatusText('Tüm seçili SDK ve LSP paketleri başarıyla kuruldu.');
+      const summary = `Gerçek sistem taraması tamamlandı: ${foundCount} kurulu, ${missingCount} eksik araç tespit edildi.`;
+      setInstallStatusText(summary);
+      appendLog('BlazeCore', missingCount === 0 ? 'success' : 'info', summary);
+    } catch (err) {
+      const msg = formatStudioError(err);
+      setInstallStatusText(`Sistem tarama hatası: ${msg}`);
+      appendLog('BlazeCore', 'error', `SDK tarama hatası: ${msg}`);
+    } finally {
       setIsInstalling(false);
-      appendLog('BlazeCore', 'success', 'Eksik yazılım dili SDK ve LSP paketleri kuruldu.');
-    }, 1050);
+    }
   };
 
   const applyOpenedSnapshot = async (snapshot: OpenedProjectSnapshot) => {
@@ -860,14 +890,15 @@ export default function App() {
     }
   };
 
-  // Start or Switch Project
+  // Start or Switch Project (returns error string if disk creation fails in Wizard)
   const launchProject = async (
     template: ProjectTemplate,
     projectName: string,
     location?: string,
     packageId?: string,
-    initPerm: AiPermissionLevel = 2
-  ) => {
+    initPerm: AiPermissionLevel = 2,
+    openIfExists = false
+  ): Promise<string | null> => {
     const resolvedFullLocation = location || `${defaultProjectsDir.replace(/\/$/, '')}/${projectName}`;
     const newProj = createInitialProject(template, projectName, resolvedFullLocation, packageId, { blank: true });
     const entryPath = getEntryFilePath(template.framework);
@@ -890,7 +921,26 @@ export default function App() {
         newProj.fileTree = snapshot.tree;
         studioApi.listRecentProjects().then(setRecentDiskProjects).catch(() => {});
       } catch (err) {
-        appendLog('BlazeCore', 'warn', `Disk projesi oluşturulamadı (bellek modu): ${String(err)}`);
+        const errMsg = formatStudioError(err);
+        if (openIfExists && errMsg.toLowerCase().includes('already exists')) {
+          try {
+            const expanded = resolvedFullLocation.startsWith('~/')
+              ? `${defaultProjectsDir.replace(/\/Projects\/?$/, '')}/${resolvedFullLocation.slice(2)}`
+              : resolvedFullLocation;
+            const existingSnap = await studioApi.openProject(expanded);
+            await applyOpenedSnapshot(existingSnap);
+            return null;
+          } catch (openErr) {
+            const openMsg = formatStudioError(openErr);
+            appendLog('BlazeCore', 'error', `Mevcut proje açılamadı: ${openMsg}`);
+            return `Mevcut proje açılamadı: ${openMsg}`;
+          }
+        }
+        const userFriendly = errMsg.toLowerCase().includes('already exists')
+          ? `Hedef proje klasörü zaten dolu (${resolvedFullLocation}). Lütfen farklı bir proje adı seçin.`
+          : `Disk projesi oluşturulamadı: ${errMsg}`;
+        appendLog('BlazeCore', 'error', userFriendly);
+        return userFriendly;
       }
     }
 
@@ -919,8 +969,9 @@ export default function App() {
     appendLog(
       'BlazeCore',
       'success',
-      `"${projectName}" projesi ${template.name} şablonuyla açıldı (${newProj.diskRootPath || entryPath}).`
+      `"${projectName}" projesi ${template.name} şablonuyla diskte oluşturuldu (${newProj.diskRootPath || entryPath}).`
     );
+    return null;
   };
 
   // Visual Designer Interactions
@@ -1733,6 +1784,86 @@ export default function App() {
     handleRunInIdeLivePreview();
   };
 
+  const handleExecutePluginCommand = (commandId: string, pluginName: string) => {
+    const quoted = posixSingleQuote(activeFilePath);
+    switch (commandId) {
+      case 'python.runActiveFile':
+        void (async () => {
+          await flushLeftSave('save-active');
+          setShowBottomPanel(true);
+          setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+          dispatchTerminalCmd({ type: 'run-text', text: `python3 ${quoted}` });
+          appendLog('Build', 'info', `[Eklenti: ${pluginName}] python3 ${activeFilePath} çalıştırılıyor.`);
+        })();
+        break;
+      case 'python.pytest':
+        setShowBottomPanel(true);
+        setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+        dispatchTerminalCmd({ type: 'run-text', text: 'pytest -q' });
+        appendLog('Build', 'info', `[Eklenti: ${pluginName}] pytest çalıştırılıyor.`);
+        break;
+      case 'cpp.compileAndDebug':
+        void (async () => {
+          await flushLeftSave('save-active');
+          setShowBottomPanel(true);
+          setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+          const compiler = activeFilePath.endsWith('.c') ? 'gcc' : 'g++';
+          dispatchTerminalCmd({
+            type: 'run-text',
+            text: `mkdir -p .blaze/bin && ${compiler} -g ${quoted} -o .blaze/bin/debug_app && echo "Hata ayıklama ikilisi hazır: .blaze/bin/debug_app"`,
+          });
+          appendLog('Build', 'info', `[Eklenti: ${pluginName}] ${compiler} -g ile hata ayıklama derlemesi başlatıldı.`);
+        })();
+        break;
+      case 'web.openInBrowser':
+        void handleOpenInSystemBrowser();
+        break;
+      case 'rust.cargoCheck':
+        setShowBottomPanel(true);
+        setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+        dispatchTerminalCmd({ type: 'run-text', text: 'cargo check' });
+        appendLog('Build', 'info', `[Eklenti: ${pluginName}] cargo check başlatıldı.`);
+        break;
+      case 'rust.cargoTest':
+        setShowBottomPanel(true);
+        setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+        dispatchTerminalCmd({ type: 'run-text', text: 'cargo test' });
+        appendLog('Build', 'info', `[Eklenti: ${pluginName}] cargo test başlatıldı.`);
+        break;
+      case 'theme.switch': {
+        const order: IdeThemeId[] = [
+          'blaze-dark',
+          'vscode-dark',
+          'android-darcula',
+          'midnight-obsidian',
+        ];
+        const nextTheme = order[(order.indexOf(activeTheme) + 1) % order.length];
+        setActiveTheme(nextTheme);
+        appendLog('BlazeCore', 'success', `[Eklenti: ${pluginName}] Tema değiştirildi: ${nextTheme}`);
+        break;
+      }
+      default:
+        appendLog('BlazeCore', 'info', `[Eklenti: ${pluginName}] Komut tetiklendi: ${commandId}`);
+    }
+  };
+
+  const pluginPaletteCommands: PaletteCommand[] = useMemo(() => {
+    const out: PaletteCommand[] = [];
+    for (const pl of installedPlugins) {
+      if (!pl.enabled) continue;
+      for (const cmdId of pl.manifest.contributedCommands) {
+        out.push({
+          id: `plugin-${pl.manifest.id}-${cmdId}`,
+          category: `Eklenti: ${pl.manifest.name}`,
+          label: cmdId,
+          action: () => handleExecutePluginCommand(cmdId, pl.manifest.name),
+        });
+      }
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [installedPlugins, activeFilePath, activeTheme, project.diskRootPath]);
+
   const handleQuitApp = () => {
     if (isTauriRuntime()) {
       void studioApi.quitApp();
@@ -1779,7 +1910,7 @@ export default function App() {
             setWizardInitialTemplate(tpl);
             setWizardOpen(true);
           }}
-          onQuickOpenProject={(tpl, name) => launchProject(tpl, name)}
+          onQuickOpenProject={(tpl, name) => void launchProject(tpl, name, undefined, undefined, 2, true)}
           onOpenDiskProject={handleOpenDiskProject}
           recentDiskProjects={recentDiskProjects}
           hasActiveProject={hasOpenedIdeOnce}
@@ -1902,6 +2033,8 @@ export default function App() {
                 autoSave={autoSave}
                 wordWrap={wordWrap}
                 showMinimap={showMinimap}
+                onPluginsChanged={reloadInstalledPlugins}
+                onExecutePluginCommand={handleExecutePluginCommand}
               />
             </div>
 
@@ -2245,6 +2378,7 @@ export default function App() {
               label: 'Hoş Geldiniz & Diller/SDK Ekranı',
               action: () => setScreen('welcome'),
             },
+            ...pluginPaletteCommands,
           ] as PaletteCommand[]
         }
       />

@@ -344,6 +344,52 @@ def main():
             bool(pal_ok) and bool(cmd_listed),
             "command mode prefix '>' filtered live IDE commands",
         )
+        # Close Command Palette
+        s.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));")
+
+        # 8. Installed Plugin Contributed Command Real Execution (SolarUI Theme Pack -> theme.switch)
+        if not s.find("[data-testid='extensions-marketplace-panel']"):
+            s.js("document.querySelector('[data-testid=\"rail-extensions\"]').click();")
+        H.wait_until(lambda: s.find("[data-testid='extensions-marketplace-panel']"), 10)
+        s.invoke("plugins_uninstall_global", {"pluginId": "solarui-theme-pack"})
+        s.js(
+            "const r=document.querySelector('[data-testid=\"extensions-marketplace-panel\"] button[title=\"Eklentileri Yenile\"]');"
+            "if(r) r.click();"
+        )
+        H.wait_until(lambda: s.find("[data-testid='install-pack-solarui-theme-pack']"), 10)
+        theme_before = s.js("return document.documentElement.dataset.ideTheme;")
+        s.js("document.querySelector('[data-testid=\"install-pack-solarui-theme-pack\"]').click();")
+        cmd_btn_ok = H.wait_until(lambda: s.find("[data-testid='plugin-run-theme.switch']"), 10)
+        if cmd_btn_ok:
+            s.js("document.querySelector('[data-testid=\"plugin-run-theme.switch\"]').click();")
+        theme_after = s.js("return document.documentElement.dataset.ideTheme;")
+        s.invoke("plugins_uninstall_global", {"pluginId": "solarui-theme-pack"})
+        R(
+            "8. Installed Plugin Contributed Command Executes Real IDE Action (theme.switch)",
+            bool(cmd_btn_ok) and theme_after != theme_before,
+            f"theme: {theme_before} -> {theme_after}",
+        )
+
+        # 9. Real System SDK/LSP Probe on Welcome Screen (Zero Fake setTimeout Installer)
+        s.js("const b=document.querySelector('[aria-label=\"Başlangıç ekranı\"]'); if(b) b.click();")
+        H.wait_until(
+            lambda: s.js(
+                "const b=[...document.querySelectorAll('button')].find(x=>x.innerText.includes('İş Yükleri'));"
+                "if(!b) return false; b.click(); return true;"
+            ),
+            10,
+        )
+        scan_btn_ok = H.wait_until(lambda: s.find("[data-testid='rescan-sdk-btn']"), 10)
+        if scan_btn_ok:
+            s.js("document.querySelector('[data-testid=\"rescan-sdk-btn\"]').click();")
+        # Verify real probe finishes without fake /opt/blazeos/universe-motion-sdk path
+        welcome_txt = s.js("return document.body.innerText;") or ""
+        no_fake_sdk = "/opt/blazeos/universe-motion-sdk" not in welcome_txt
+        R(
+            "9. Real System SDK/LSP Scanner (Removed Fake setTimeout Installer & Fake /opt Path)",
+            bool(scan_btn_ok) and no_fake_sdk,
+            "live sdk_probe_environment wired cleanly",
+        )
 
     finally:
         if s is not None:

@@ -552,7 +552,7 @@ export const WelcomeAndInstaller: React.FC<WelcomeAndInstallerProps> = ({
                 </div>
               </div>
 
-              {isInstalling && (
+              {(isInstalling || Boolean(installStatusText)) && (
                 <div className="mt-4 p-3 rounded bg-[#18191B] border border-[#3B5B82] space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-[#DCDFE6] truncate">{installStatusText}</span>
@@ -572,26 +572,25 @@ export const WelcomeAndInstaller: React.FC<WelcomeAndInstallerProps> = ({
           <footer className="px-6 py-3 bg-[#1E1F22] border-t border-[#2B2D30] flex flex-wrap items-center justify-between gap-4 shrink-0">
             <div className="flex items-center gap-2.5 text-xs text-[#8A8E96]">
               <HardDrive className="w-3.5 h-3.5 text-[#777B84] shrink-0" />
-              <span>Kurulum Dizini:</span>
-              <code className="font-mono text-[#CCCCCC]">/opt/blazeos/universe-motion-sdk</code>
+              <span>Sistem Tarama:</span>
+              <code className="font-mono text-[#CCCCCC]">PATH / Fedora &amp; BlazeOS yerel araç zinciri</code>
             </div>
 
             <div className="flex items-center gap-3">
               <div className="text-xs text-[#8A8E96] font-mono">
-                Gerekli Alan: <strong className="text-[#DCDFE6]">{missingSummary.totalGb} GB</strong>
+                Eksik Araç: <strong className="text-[#DCDFE6]">{missingSummary.missingCount}</strong>
               </div>
 
-              {missingSummary.missingCount > 0 && (
-                <button
-                  type="button"
-                  disabled={isInstalling}
-                  onClick={() => onInstallMissing()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-[#E2E4E8] bg-[#2D3139] hover:bg-[#373C46] border border-[#414752] disabled:opacity-50 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {isInstalling ? 'Kuruluyor...' : `Eksik Paketleri Kur (${missingSummary.missingCount})`}
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="rescan-sdk-btn"
+                disabled={isInstalling}
+                onClick={() => onInstallMissing()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-[#E2E4E8] bg-[#2D3139] hover:bg-[#373C46] border border-[#414752] disabled:opacity-50 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {isInstalling ? 'Sistem Taranıyor...' : 'Sistemi Yeniden Tara (SDK & LSP Doğrula)'}
+              </button>
 
               <button
                 type="button"
@@ -657,16 +656,16 @@ export const WelcomeAndInstaller: React.FC<WelcomeAndInstallerProps> = ({
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       {dep.installed ? (
                         <span className="inline-flex items-center gap-1 text-[#73A37E]">
-                          <CheckCircle2 className="w-3 h-3" /> Kurulu
+                          <CheckCircle2 className="w-3 h-3" /> Sistemde Kurulu
                         </span>
                       ) : (
                         <button
                           type="button"
                           disabled={isInstalling}
                           onClick={() => onInstallMissing([workload.id])}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2B5B84] hover:bg-[#336996] text-white text-[11px] font-medium cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2D3139] hover:bg-[#373C46] border border-[#414752] text-[#E2E4E8] text-[11px] font-medium cursor-pointer"
                         >
-                          <Download className="w-3 h-3" /> Kur
+                          <Download className="w-3 h-3" /> Yeniden Tara
                         </button>
                       )}
                     </td>

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode2, ReplaceAll, Search } from 'lucide-react';
 import {
   WorkspaceSearchMatch,
+  formatStudioError,
   isTauriRuntime,
   studioApi,
 } from '../engine/tauriBridge';
@@ -76,7 +77,7 @@ export const WorkspaceSearchPanel: React.FC<WorkspaceSearchPanelProps> = ({
       }
     } catch (err) {
       if (searchSeqRef.current !== seq) return;
-      setStatusMsg(`Arama hatası: ${String(err)}`);
+      setStatusMsg(`Arama hatası: ${formatStudioError(err)}`);
     } finally {
       if (searchSeqRef.current === seq) {
         setSearching(false);
@@ -101,7 +102,7 @@ export const WorkspaceSearchPanel: React.FC<WorkspaceSearchPanelProps> = ({
         onAfterReplace?.();
         await runSearch(trimmed, caseSensitive);
       } catch (err) {
-        setStatusMsg(`Değiştirme hatası: ${String(err)}`);
+        setStatusMsg(`Değiştirme hatası: ${formatStudioError(err)}`);
       }
     }
   };

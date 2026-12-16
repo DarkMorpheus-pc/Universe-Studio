@@ -28,7 +28,7 @@ interface ProjectWizardModalProps {
     location: string;
     packageId: string;
     initialPermissionLevel: AiPermissionLevel;
-  }) => void;
+  }) => Promise<string | null> | string | null | void;
 }
 
 export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
@@ -56,6 +56,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
   const [packageId, setPackageId] = useState('com.blaze.motionapp');
   const [permissionLevel, setPermissionLevel] = useState<AiPermissionLevel>(2);
   const [validationError, setValidationError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -107,8 +108,9 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
     setPackageId(tpl.defaultPackageId);
   };
 
-  const handleFinishCreate = (e: React.FormEvent) => {
+  const handleFinishCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const trimmedName = projectName.trim();
     const trimmedLoc = locationDir.trim();
     const trimmedPkg = packageId.trim();
@@ -125,13 +127,21 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
       return;
     }
     setValidationError('');
-    onCreateProject({
-      template: selectedTemplate,
-      projectName: trimmedName,
-      location: `${trimmedLoc.replace(/\/$/, '')}/${trimmedName}`,
-      packageId: trimmedPkg,
-      initialPermissionLevel: permissionLevel,
-    });
+    setSubmitting(true);
+    try {
+      const errMsg = await onCreateProject({
+        template: selectedTemplate,
+        projectName: trimmedName,
+        location: `${trimmedLoc.replace(/\/$/, '')}/${trimmedName}`,
+        packageId: trimmedPkg,
+        initialPermissionLevel: permissionLevel,
+      });
+      if (typeof errMsg === 'string' && errMsg.trim().length > 0) {
+        setValidationError(errMsg);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -318,7 +328,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-[#3A3324] hover:bg-[#4A412E] border border-[#61543B] text-[#E6D5B3] text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Download className="w-3 h-3" />
-                    {isInstalling ? 'Kuruluyor...' : 'SDK Paketini Şimdi Kur'}
+                    {isInstalling ? 'Taranıyor...' : 'Sistemi Yeniden Tara (SDK Doğrula)'}
                   </button>
                 </div>
               )}

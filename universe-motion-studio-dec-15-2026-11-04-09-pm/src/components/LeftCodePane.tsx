@@ -59,6 +59,8 @@ interface LeftCodePaneProps {
   autoSave?: boolean;
   wordWrap?: boolean;
   showMinimap?: boolean;
+  onPluginsChanged?: () => void;
+  onExecutePluginCommand?: (commandId: string, pluginName: string) => void;
 }
 
 export type LeftSidebarTab = 'explorer' | 'search' | 'schema' | 'checkpoints' | 'extensions';
@@ -88,6 +90,8 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
   autoSave = false,
   wordWrap = false,
   showMinimap = false,
+  onPluginsChanged,
+  onExecutePluginCommand,
 }) => {
   const [sidebarTab, setSidebarTab] = useState<LeftSidebarTab>('explorer');
   const [searchReplaceMode, setSearchReplaceMode] = useState(false);
@@ -859,6 +863,8 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
               <ExtensionsMarketplacePanel
                 workspaceRoot={project.diskRootPath}
                 onLog={(l, m) => onGitLog?.(l, m)}
+                onPluginsChanged={onPluginsChanged}
+                onExecutePluginCommand={onExecutePluginCommand}
               />
             )}
 

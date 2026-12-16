@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Download, Puzzle, RefreshCw, Trash2 } from 'lucide-react';
+import { CheckCircle2, Download, Play, Puzzle, RefreshCw, Trash2 } from 'lucide-react';
 import {
   CatalogPluginPack,
   DiscoveredPlugin,
+  formatStudioError,
   isTauriRuntime,
   studioApi,
 } from '../engine/tauriBridge';
@@ -10,11 +11,15 @@ import {
 interface ExtensionsMarketplacePanelProps {
   workspaceRoot?: string;
   onLog?: (level: 'info' | 'success' | 'warn' | 'error', msg: string) => void;
+  onPluginsChanged?: () => void;
+  onExecutePluginCommand?: (commandId: string, pluginName: string) => void;
 }
 
 export const ExtensionsMarketplacePanel: React.FC<ExtensionsMarketplacePanelProps> = ({
   workspaceRoot,
   onLog,
+  onPluginsChanged,
+  onExecutePluginCommand,
 }) => {
   const [filter, setFilter] = useState('');
   const [installed, setInstalled] = useState<DiscoveredPlugin[]>([]);
@@ -59,8 +64,9 @@ export const ExtensionsMarketplacePanel: React.FC<ExtensionsMarketplacePanelProp
       await studioApi.pluginsInstallCatalog(pluginId);
       onLog?.('success', `Eklenti kuruldu: ${name}`);
       await reloadAll();
+      onPluginsChanged?.();
     } catch (err) {
-      onLog?.('error', `Eklenti kurulamadı: ${String(err)}`);
+      onLog?.('error', `Eklenti kurulamadı: ${formatStudioError(err)}`);
     } finally {
       setBusyId(null);
     }
@@ -72,8 +78,9 @@ export const ExtensionsMarketplacePanel: React.FC<ExtensionsMarketplacePanelProp
     try {
       await studioApi.pluginsToggle(pluginId, enabled);
       await reloadAll();
+      onPluginsChanged?.();
     } catch (err) {
-      onLog?.('error', `Eklenti durumu güncellenemedi: ${String(err)}`);
+      onLog?.('error', `Eklenti durumu güncellenemedi: ${formatStudioError(err)}`);
     } finally {
       setBusyId(null);
     }
@@ -86,8 +93,9 @@ export const ExtensionsMarketplacePanel: React.FC<ExtensionsMarketplacePanelProp
       await studioApi.pluginsUninstallGlobal(pluginId);
       onLog?.('warn', `Eklenti kaldırıldı: ${name}`);
       await reloadAll();
+      onPluginsChanged?.();
     } catch (err) {
-      onLog?.('error', `Eklenti kaldırılamadı: ${String(err)}`);
+      onLog?.('error', `Eklenti kaldırılamadı: ${formatStudioError(err)}`);
     } finally {
       setBusyId(null);
     }
@@ -101,7 +109,10 @@ export const ExtensionsMarketplacePanel: React.FC<ExtensionsMarketplacePanelProp
         </span>
         <button
           type="button"
-          onClick={() => void reloadAll()}
+          onClick={() => {
+            void reloadAll();
+            onPluginsChanged?.();
+          }}
           title="Eklentileri Yenile"
           className="p-0.5 text-[#8F939B] hover:text-[#E2E4E8] cursor-pointer"
         >
@@ -177,6 +188,24 @@ export const ExtensionsMarketplacePanel: React.FC<ExtensionsMarketplacePanelProp
                     </button>
                   )}
                 </div>
+                {pl.enabled &&
+                  pl.manifest.contributedCommands.length > 0 &&
+                  onExecutePluginCommand && (
+                    <div className="pt-1 border-t border-[#252830] flex flex-wrap gap-1">
+                      {pl.manifest.contributedCommands.map((cmdId) => (
+                        <button
+                          key={cmdId}
+                          type="button"
+                          data-testid={`plugin-run-${cmdId}`}
+                          onClick={() => onExecutePluginCommand(cmdId, pl.manifest.name)}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-[#222834] hover:bg-[#2B5B84] border border-[#323A4A] text-[10px] font-mono text-[#B7D0EC] hover:text-white cursor-pointer"
+                        >
+                          <Play className="w-2.5 h-2.5" />
+                          {cmdId}
+                        </button>
+                      ))}
+                    </div>
+                  )}
               </div>
             ))
           )}

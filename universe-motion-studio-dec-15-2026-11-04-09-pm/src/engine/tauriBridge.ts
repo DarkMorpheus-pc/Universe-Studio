@@ -570,6 +570,22 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__?.invoke === 'function';
 }
 
+export function formatStudioError(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.message === 'string' && rec.message.trim().length > 0) {
+      return typeof rec.code === 'string' ? `[${rec.code}] ${rec.message}` : rec.message;
+    }
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
+    }
+  }
+  return String(err);
+}
+
 export async function invokeStudioCommand<T>(
   cmd: string,
   args?: Record<string, unknown>
