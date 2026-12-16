@@ -13,13 +13,17 @@ import {
   FolderPlus,
   GitBranch,
   Layers,
+  Puzzle,
   RefreshCw,
+  Search,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
+import { ExtensionsMarketplacePanel } from './ExtensionsMarketplacePanel';
 import { GitCheckpointsPanel } from './GitCheckpointsPanel';
 import { RustLspTools } from './RustLspTools';
+import { WorkspaceSearchPanel } from './WorkspaceSearchPanel';
 import {
   SyntaxParseSnapshot,
   SyntaxSymbol,
@@ -39,7 +43,7 @@ interface LeftCodePaneProps {
   selectedNodeId: string | null;
   onSelectNode: (nodeId: string) => void;
   onJumpToNodeCode: (nodeId: string) => void;
-  onCodeChangeAndSync: (filePath: string, newContent: string) => boolean | void;
+  onCodeChangeAndSync: (filePath: string, newContent: string) => Promise<boolean> | boolean | void;
   onCreateEntry?: (relativePath: string, isDir: boolean) => void;
   onDeleteEntry?: (relativePath: string) => void;
   checkpoints: GitCheckpoint[];
@@ -52,9 +56,12 @@ interface LeftCodePaneProps {
   onResizeExplorer: (nextWidth: number) => void;
   editorFontSize: number;
   monoFontFamily: string;
+  autoSave?: boolean;
+  wordWrap?: boolean;
+  showMinimap?: boolean;
 }
 
-type LeftSidebarTab = 'explorer' | 'schema' | 'checkpoints';
+export type LeftSidebarTab = 'explorer' | 'search' | 'schema' | 'checkpoints' | 'extensions';
 
 export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
   project,
@@ -78,8 +85,12 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
   onResizeExplorer,
   editorFontSize,
   monoFontFamily,
+  autoSave = false,
+  wordWrap = false,
+  showMinimap = false,
 }) => {
   const [sidebarTab, setSidebarTab] = useState<LeftSidebarTab>('explorer');
+  const [searchReplaceMode, setSearchReplaceMode] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [rootExpanded, setRootExpanded] = useState(true);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
@@ -238,10 +249,10 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
     }
   };
 
-  const handleApplyCodeSync = (contentOverride?: string) => {
+  const handleApplyCodeSync = async (contentOverride?: string) => {
     if (!activeFile) return;
     const contentToSave = contentOverride ?? currentDraft;
-    const ok = onCodeChangeAndSync(activeFile.path, contentToSave);
+    const ok = await onCodeChangeAndSync(activeFile.path, contentToSave);
     if (ok !== false) {
       void lspClient.syncSave(project.diskRootPath, activeFile.path, contentToSave);
       setDraftsByPath((prev) => {
@@ -251,6 +262,165 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
       });
     }
   };
+
+  useEffect(() => {
+    if (!autoSave || !activeFile) return;
+    const draft = draftsByPath[activeFile.path];
+    if (draft === undefined || draft === activeFile.content) return;
+    const timer = window.setTimeout(() => {
+      handleApplyCodeSync(draft);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSave, activeFile?.path, draftsByPath]);
+
+  const cmdRefs = React.useRef({
+    activeFile,
+    currentDraft,
+    draftsByPath,
+    openTabs,
+    project,
+    handleApplyCodeSync,
+    onCodeChangeAndSync,
+    onDiskReload,
+    onGitLog,
+    onSelectFile,
+  });
+  cmdRefs.current = {
+    activeFile,
+    currentDraft,
+    draftsByPath,
+    openTabs,
+    project,
+    handleApplyCodeSync,
+    onCodeChangeAndSync,
+    onDiskReload,
+    onGitLog,
+    onSelectFile,
+  };
+
+  useEffect(() => {
+    const onLeftCmd = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          type:
+            | 'save-active'
+            | 'save-all'
+            | 'save-as'
+            | 'revert-file'
+            | 'close-active-tab'
+            | 'new-file'
+            | 'open-sidebar'
+            | 'toggle-sidebar'
+            | 'toggle-outline';
+          tab?: LeftSidebarTab;
+          replaceMode?: boolean;
+          resolve?: () => void;
+        }>
+      ).detail;
+      if (!detail) return;
+      const cur = cmdRefs.current;
+      switch (detail.type) {
+        case 'save-active':
+          void Promise.resolve(cur.handleApplyCodeSync()).finally(() => {
+            cur.onGitLog?.('success', `${cur.activeFile?.path ?? 'Dosya'} kaydedildi.`);
+            detail.resolve?.();
+          });
+          break;
+        case 'save-all': {
+          const entries = Object.entries(cur.draftsByPath);
+          if (entries.length === 0) {
+            void Promise.resolve(cur.handleApplyCodeSync()).finally(() => {
+              cur.onGitLog?.('info', 'Tüm açık dosyalar zaten güncel.');
+              detail.resolve?.();
+            });
+            break;
+          }
+          void (async () => {
+            for (const [p, text] of entries) {
+              await cur.onCodeChangeAndSync(p, text);
+              void lspClient.syncSave(cur.project.diskRootPath, p, text);
+            }
+            setDraftsByPath({});
+            cur.onGitLog?.('success', `${entries.length} dosya diske kaydedildi (Tümünü Kaydet).`);
+          })().finally(() => detail.resolve?.());
+          break;
+        }
+        case 'save-as': {
+          if (!cur.activeFile) break;
+          const fileName = cur.activeFile.name || 'untitled.txt';
+          const content = cur.currentDraft;
+          if (isTauriRuntime()) {
+            void studioApi
+              .saveFileAs(fileName, content)
+              .then((res) => {
+                if (res) {
+                  cur.onGitLog?.(
+                    'success',
+                    `Farklı Kaydet tamamlandı: ${res.savedPath} (${res.bytesWritten} bayt)`
+                  );
+                }
+              })
+              .catch((err) => {
+                cur.onGitLog?.('error', `Farklı Kaydet hatası: ${String(err)}`);
+              });
+          } else {
+            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = fileName;
+            a.click();
+            URL.revokeObjectURL(url);
+            cur.onGitLog?.('success', `${fileName} indirildi (Farklı Kaydet).`);
+          }
+          break;
+        }
+        case 'revert-file': {
+          if (!cur.activeFile) break;
+          setDraftsByPath((prev) => {
+            const next = { ...prev };
+            delete next[cur.activeFile!.path];
+            return next;
+          });
+          cur.onDiskReload?.();
+          cur.onGitLog?.('warn', `${cur.activeFile.path} diskteki son kayıtlı haline döndürüldü.`);
+          break;
+        }
+        case 'close-active-tab': {
+          if (!cur.activeFile || cur.openTabs.length <= 1) break;
+          const target = cur.activeFile.path;
+          const nextTabs = cur.openTabs.filter((p) => p !== target);
+          setOpenTabs(nextTabs);
+          void lspClient.syncClose(cur.project.diskRootPath, target);
+          if (nextTabs[0]) cur.onSelectFile(nextTabs[0]);
+          break;
+        }
+        case 'new-file':
+          setSidebarTab('explorer');
+          setSidebarCollapsed(false);
+          setCreatingKind('file');
+          break;
+        case 'open-sidebar':
+          if (detail.tab) {
+            if (detail.tab === 'search') {
+              setSearchReplaceMode(Boolean(detail.replaceMode));
+            }
+            setSidebarTab(detail.tab);
+            setSidebarCollapsed(false);
+          }
+          break;
+        case 'toggle-sidebar':
+          setSidebarCollapsed((v) => !v);
+          break;
+        case 'toggle-outline':
+          setOutlineOpen((v) => !v);
+          break;
+      }
+    };
+    window.addEventListener('blaze:left-pane-command', onLeftCmd);
+    return () => window.removeEventListener('blaze:left-pane-command', onLeftCmd);
+  }, []);
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -374,6 +544,27 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
 
           <button
             type="button"
+            data-testid="rail-search"
+            aria-label="Dosyalarda Ara ve Değiştir"
+            title="Dosyalarda Ara (Ctrl+Shift+F)"
+            onClick={() => {
+              if (sidebarTab === 'search') setSidebarCollapsed(!sidebarCollapsed);
+              else {
+                setSidebarTab('search');
+                setSidebarCollapsed(false);
+              }
+            }}
+            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
+              !sidebarCollapsed && sidebarTab === 'search'
+                ? 'bg-[#2C2F36] text-[#E2E4E8]'
+                : 'text-[#8C9099] hover:text-[#D4D6DC] hover:bg-[#26282D]'
+            }`}
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             aria-label="Görsel Bileşen Ağacı (Component Tree)"
             title="Görsel Bileşen Ağacı"
             onClick={() => {
@@ -411,6 +602,27 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
           >
             <GitBranch className="w-4 h-4" />
           </button>
+
+          <button
+            type="button"
+            data-testid="rail-extensions"
+            aria-label="Eklenti Marketi"
+            title="Eklentiler (Ctrl+Shift+X)"
+            onClick={() => {
+              if (sidebarTab === 'extensions') setSidebarCollapsed(!sidebarCollapsed);
+              else {
+                setSidebarTab('extensions');
+                setSidebarCollapsed(false);
+              }
+            }}
+            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
+              !sidebarCollapsed && sidebarTab === 'extensions'
+                ? 'bg-[#2C2F36] text-[#E2E4E8]'
+                : 'text-[#8C9099] hover:text-[#D4D6DC] hover:bg-[#26282D]'
+            }`}
+          >
+            <Puzzle className="w-4 h-4" />
+          </button>
         </div>
 
         <div className="flex flex-col items-center gap-1.5">
@@ -446,9 +658,13 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
               <span className="truncate">
                 {sidebarTab === 'explorer'
                   ? 'Proje Mimarisi'
-                  : sidebarTab === 'schema'
-                    ? 'Bileşen Ağacı'
-                    : 'Git Checkpoints'}
+                  : sidebarTab === 'search'
+                    ? 'Dosyalarda Ara'
+                    : sidebarTab === 'schema'
+                      ? 'Bileşen Ağacı'
+                      : sidebarTab === 'extensions'
+                        ? 'Eklenti Marketi'
+                        : 'Git Checkpoints'}
               </span>
               {sidebarTab === 'explorer' && onCreateEntry ? (
                 <div className="flex items-center gap-0.5 shrink-0">
@@ -621,6 +837,29 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
                   );
                 })}
               </div>
+            )}
+
+            {sidebarTab === 'search' && (
+              <WorkspaceSearchPanel
+                project={project}
+                initialShowReplace={searchReplaceMode}
+                onJumpToMatch={(relPath, line) => {
+                  handleSelectAndOpenTab(relPath);
+                  setLspJumpLine({ path: relPath, line });
+                }}
+                onAfterReplace={() => {
+                  setDraftsByPath({});
+                  onDiskReload?.();
+                }}
+                onLog={(l, m) => onGitLog?.(l, m)}
+              />
+            )}
+
+            {sidebarTab === 'extensions' && (
+              <ExtensionsMarketplacePanel
+                workspaceRoot={project.diskRootPath}
+                onLog={(l, m) => onGitLog?.(l, m)}
+              />
             )}
 
             {sidebarTab === 'checkpoints' && project.diskRootPath && isTauriRuntime() && (
@@ -885,6 +1124,8 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
               diagnostics={activeDiagnostics}
               workspaceRoot={project.diskRootPath}
               readOnly={Boolean(activeFile.readOnly)}
+              wordWrap={wordWrap}
+              showMinimap={showMinimap}
               onNavigateToLocation={(relPath, line) => {
                 handleSelectAndOpenTab(relPath);
                 setLspJumpLine({ path: relPath, line });

@@ -129,8 +129,8 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ visible, projectKe
     };
   }, [inTauri, writeToTerm]);
 
-  const spawnSession = useCallback(async () => {
-    if (spawningRef.current) return;
+  const spawnSession = useCallback(async (): Promise<string | null> => {
+    if (spawningRef.current) return activeIdRef.current;
     spawningRef.current = true;
     setError(null);
     try {
@@ -150,16 +150,50 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({ visible, projectKe
       }
       setSessions((prev) => [...prev, ui]);
       setActiveId(info.sessionId);
+      return info.sessionId;
     } catch (err) {
       const msg =
         typeof err === 'object' && err !== null && 'message' in err
           ? String((err as { message: unknown }).message)
           : String(err);
       setError(msg);
+      return null;
     } finally {
       spawningRef.current = false;
     }
-  }, []);
+  }, [writeToTerm]);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    const onTermCmd = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ type: 'new-session' } | { type: 'run-text'; text: string }>
+      ).detail;
+      if (!detail) return;
+      if (detail.type === 'new-session') {
+        didAutoSpawnRef.current = true;
+        void spawnSession();
+        return;
+      }
+      if (detail.type === 'run-text' && detail.text.trim()) {
+        didAutoSpawnRef.current = true;
+        void (async () => {
+          let targetId = activeIdRef.current;
+          const activeObj = sessionsRef.current.find((s) => s.id === targetId && !s.exited);
+          if (!activeObj) {
+            const fallback = sessionsRef.current.find((s) => !s.exited);
+            targetId = fallback ? fallback.id : await spawnSession();
+          }
+          if (targetId) {
+            const line = detail.text.endsWith('\n') ? detail.text : `${detail.text}\n`;
+            await studioApi.ptyWrite(targetId, line).catch(() => undefined);
+          }
+        })();
+      }
+    };
+    window.addEventListener('blaze:terminal-command', onTermCmd);
+    return () => window.removeEventListener('blaze:terminal-command', onTermCmd);
+  }, [inTauri, spawnSession]);
 
   // open the first terminal the first time the tab is shown (closing the last tab must NOT respawn)
   useEffect(() => {

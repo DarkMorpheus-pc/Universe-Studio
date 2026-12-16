@@ -3,9 +3,10 @@ pub mod project;
 pub mod watcher;
 
 pub use fs_ops::{
-    FileContentResponse, FileTreeNode, create_workspace_entry, delete_workspace_entry,
-    read_workspace_file, read_workspace_tree, rename_workspace_entry, resolve_workspace_path,
-    write_workspace_file,
+    FileContentResponse, FileTreeNode, WorkspaceReplaceResult, WorkspaceSearchMatch,
+    create_workspace_entry, delete_workspace_entry, read_workspace_file, read_workspace_tree,
+    rename_workspace_entry, replace_in_workspace_files, resolve_workspace_path,
+    search_workspace_files, write_workspace_file,
 };
 pub use project::{
     CreateProjectFile, CreateProjectRequest, OpenedProjectSnapshot, RecentProjectEntry,
@@ -139,5 +140,33 @@ mod tests {
 
         let tree = read_workspace_tree(workspace.path(), 4).expect("tree");
         assert!(tree.is_empty(), "symlinks must not be traversed or listed");
+    }
+
+    #[test]
+    fn searches_and_replaces_across_workspace_files_safely() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        create_workspace_entry(dir.path(), Path::new("src"), true).expect("mkdir");
+        write_workspace_file(dir.path(), Path::new("src/a.ts"), "const title = 'OldTitle';\n").expect("w1");
+        write_workspace_file(dir.path(), Path::new("src/b.html"), "<h1>OldTitle</h1>\n").expect("w2");
+
+        let hits = search_workspace_files(dir.path(), "oldtitle", false, 50).expect("search");
+        assert_eq!(hits.len(), 2);
+
+        let rep = replace_in_workspace_files(dir.path(), "OldTitle", "NewBlaze", true).expect("replace");
+        assert_eq!(rep.files_modified, 2);
+        assert_eq!(rep.replacements_count, 2);
+        assert!(read_workspace_file(dir.path(), Path::new("src/b.html")).unwrap().content.contains("NewBlaze"));
+
+        // Turkish multi-byte Unicode case-folding ('İ' 2 bytes -> lowercase 3 bytes)
+        write_workspace_file(dir.path(), Path::new("src/tr.txt"), "Selam İSTANBUL ve İstanbul!\n").expect("w_tr");
+        let tr_hits = search_workspace_files(dir.path(), "istanbul", false, 50).expect("tr_search");
+        assert_eq!(tr_hits.len(), 1);
+        let tr_rep = replace_in_workspace_files(dir.path(), "istanbul", "BlazeOS", false).expect("tr_replace");
+        assert_eq!(tr_rep.files_modified, 1);
+        assert_eq!(tr_rep.replacements_count, 2);
+        assert_eq!(
+            read_workspace_file(dir.path(), Path::new("src/tr.txt")).unwrap().content,
+            "Selam BlazeOS ve BlazeOS!\n"
+        );
     }
 }

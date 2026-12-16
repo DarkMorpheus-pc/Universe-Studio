@@ -1,3 +1,4 @@
+use crate::web_preview::{LocalWebPreviewServer, WebPreviewLaunchResult};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -20,15 +21,20 @@ use universe_designer::{
     SyntaxParseSnapshot, SyntaxSymbol, UiSchemaEnvelope, VisualDocument, parse_ui_schema,
     render_framework_preview_html, render_web_dom_preview_html, sync_code_to_document,
 };
-use universe_plugins::{DiscoveredPlugin, discover_plugins, set_plugin_enabled};
+use universe_plugins::{
+    CatalogPluginPack, DiscoveredPlugin, discover_plugins, install_catalog_pack,
+    list_catalog_packs, set_plugin_enabled, uninstall_global_plugin,
+};
 use universe_toolchain::{
-    ToolchainEntry, ToolchainTaskKind, ToolchainTaskResult, probe_toolchains, run_toolchain_task,
+    ToolchainEntry, ToolchainTaskKind, ToolchainTaskResult, probe_toolchains,
+    run_toolchain_task_with_profile,
 };
 use universe_fs::{
     CreateProjectRequest, FileContentResponse, FileTreeNode, OpenedProjectSnapshot,
-    RecentProjectEntry, WorkspaceWatcher, create_project_on_disk, create_workspace_entry,
-    delete_workspace_entry, load_recent_projects, open_project_from_disk, read_workspace_file,
-    read_workspace_tree, rename_workspace_entry, write_workspace_file,
+    RecentProjectEntry, WorkspaceReplaceResult, WorkspaceSearchMatch, WorkspaceWatcher,
+    create_project_on_disk, create_workspace_entry, delete_workspace_entry, load_recent_projects,
+    open_project_from_disk, read_workspace_file, read_workspace_tree, rename_workspace_entry,
+    replace_in_workspace_files, search_workspace_files, write_workspace_file,
 };
 use universe_git::{
     CheckpointInfo, DiffScope, FileDiff, GitStatusSummary, RestorePlan, RestoreResult, create_checkpoint, get_diff,
@@ -979,6 +985,7 @@ pub async fn toolchain_run_task(
     framework: String,
     task: ToolchainTaskKind,
     task_id: String,
+    release_profile: Option<bool>,
 ) -> StudioResult<ToolchainTaskResult> {
     let root = ensure_active_workspace(&state, &workspace_root)?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
@@ -988,7 +995,15 @@ pub async fn toolchain_run_task(
             let _ = app_emit.emit("toolchain://output", &ev);
         }
     });
-    let res = run_toolchain_task(&root, &framework, task, task_id, Some(tx)).await;
+    let res = run_toolchain_task_with_profile(
+        &root,
+        &framework,
+        task,
+        release_profile.unwrap_or(false),
+        task_id,
+        Some(tx),
+    )
+    .await;
     let _ = emit_task.await;
     res
 }
@@ -1083,4 +1098,271 @@ pub async fn debug_stop_session(
     session_id: String,
 ) -> StudioResult<()> {
     debug.stop_session(&session_id).await
+}
+
+fn is_forbidden_secret_path(path: &Path) -> bool {
+    for comp in path.components() {
+        let seg = comp.as_os_str().to_string_lossy();
+        if matches!(
+            seg.as_ref(),
+            ".blaze-signing" | "blazeai_secrets.json" | ".gnupg" | ".ssh"
+        ) {
+            return true;
+        }
+    }
+    let raw = path.to_string_lossy();
+    raw.contains(".blaze-signing")
+        || raw.contains("blazeai_secrets.json")
+        || raw.contains("/.gnupg")
+        || raw.contains("/.ssh")
+        || raw.ends_with(".gnupg")
+        || raw.ends_with(".ssh")
+}
+
+fn validate_external_dialog_path(path: &Path, existing: bool) -> StudioResult<PathBuf> {
+    let path_str = path.display().to_string();
+    if is_forbidden_secret_path(path) {
+        return Err(StudioError::InvalidPath {
+            path: path_str,
+            reason: "Gizli anahtar ve kasa dizinlerine erişim güvenlik politikası gereği engellendi.".into(),
+        });
+    }
+    let canon = if existing {
+        std::fs::canonicalize(path).map_err(|e| StudioError::InvalidPath {
+            path: path_str.clone(),
+            reason: format!("Dosya yolu doğrulanamadı: {e}"),
+        })?
+    } else {
+        let parent = path.parent().ok_or_else(|| StudioError::InvalidPath {
+            path: path_str.clone(),
+            reason: "Geçersiz üst dizin.".into(),
+        })?;
+        let canon_parent = std::fs::canonicalize(parent).map_err(|e| StudioError::InvalidPath {
+            path: path_str.clone(),
+            reason: format!("Üst dizin doğrulanamadı: {e}"),
+        })?;
+        let name = path.file_name().ok_or_else(|| StudioError::InvalidPath {
+            path: path_str.clone(),
+            reason: "Geçersiz dosya adı.".into(),
+        })?;
+        canon_parent.join(name)
+    };
+    if is_forbidden_secret_path(&canon) {
+        return Err(StudioError::InvalidPath {
+            path: path_str,
+            reason: "Hedef yol gizli anahtar/kasa dizinine çözümleniyor; işlem engellendi.".into(),
+        });
+    }
+    Ok(canon)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedExternalFile {
+    pub full_path: String,
+    pub file_name: String,
+    pub content: String,
+}
+
+#[tauri::command]
+pub async fn studio_pick_file(app: AppHandle) -> StudioResult<Option<PickedExternalFile>> {
+    let picked = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_file())
+        .await
+        .map_err(|e| StudioError::Process(format!("Dosya seçme penceresi hatası: {e}")))?;
+
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path_str = fp.to_string();
+    let path = PathBuf::from(&path_str);
+    let meta = std::fs::symlink_metadata(&path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(StudioError::InvalidPath {
+            path: path_str,
+            reason: "Sembolik bağ veya özel dosyalar doğrudan açılamaz.".into(),
+        });
+    }
+    let canon = validate_external_dialog_path(&path, true)?;
+    if meta.len() > 4 * 1024 * 1024 {
+        return Err(StudioError::InvalidPath {
+            path: path_str,
+            reason: "Dosya boyutu 4 MB editör sınırını aşıyor.".into(),
+        });
+    }
+    let content = {
+        use std::io::Read;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts.open(&canon).map_err(|e| StudioError::InvalidPath {
+            path: path_str.clone(),
+            reason: format!("Dosya açılamadı: {e}"),
+        })?;
+        let mut s = String::new();
+        f.read_to_string(&mut s).map_err(|e| StudioError::InvalidPath {
+            path: path_str.clone(),
+            reason: format!("UTF-8 metin dosyası okunamadı: {e}"),
+        })?;
+        s
+    };
+    let file_name = canon
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "untitled.txt".into());
+
+    Ok(Some(PickedExternalFile {
+        full_path: canon.display().to_string(),
+        file_name,
+        content,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFileAsResult {
+    pub saved_path: String,
+    pub file_name: String,
+    pub bytes_written: usize,
+}
+
+#[tauri::command]
+pub async fn studio_save_file_as(
+    app: AppHandle,
+    default_name: String,
+    content: String,
+) -> StudioResult<Option<SavedFileAsResult>> {
+    let clean_name = default_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&default_name)
+        .to_string();
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name(&clean_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| StudioError::Process(format!("Farklı Kaydet penceresi hatası: {e}")))?;
+
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path_str = fp.to_string();
+    let path = PathBuf::from(&path_str);
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err(StudioError::InvalidPath {
+                path: path_str,
+                reason: "Sembolik bağ üzerine Farklı Kaydet yapılamaz.".into(),
+            });
+        }
+    }
+    let canon = validate_external_dialog_path(&path, false)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&canon) {
+        if meta.file_type().is_symlink() {
+            return Err(StudioError::InvalidPath {
+                path: path_str,
+                reason: "Sembolik bağ üzerine Farklı Kaydet yapılamaz.".into(),
+            });
+        }
+    }
+    let bytes_written = content.len();
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts.open(&canon)?;
+        f.write_all(content.as_bytes())?;
+    }
+    let file_name = canon
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "saved.txt".into());
+
+    Ok(Some(SavedFileAsResult {
+        saved_path: canon.display().to_string(),
+        file_name,
+        bytes_written,
+    }))
+}
+
+#[tauri::command]
+pub fn studio_quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+pub async fn studio_launch_web_preview(
+    state: State<'_, StudioAppState>,
+    web_server: State<'_, LocalWebPreviewServer>,
+    workspace_root: String,
+    relative_entry: String,
+    open_external_browser: bool,
+) -> StudioResult<WebPreviewLaunchResult> {
+    let root = ensure_active_workspace(&state, &workspace_root)?;
+    web_server
+        .serve_and_launch(&root, &relative_entry, open_external_browser)
+        .await
+}
+
+#[tauri::command]
+pub fn fs_search_in_files(
+    state: State<'_, StudioAppState>,
+    root_path: String,
+    query: String,
+    case_sensitive: bool,
+    max_results: Option<usize>,
+) -> StudioResult<Vec<WorkspaceSearchMatch>> {
+    let root = ensure_active_workspace(&state, &root_path)?;
+    search_workspace_files(&root, &query, case_sensitive, max_results.unwrap_or(300))
+}
+
+#[tauri::command]
+pub fn fs_replace_in_files(
+    state: State<'_, StudioAppState>,
+    root_path: String,
+    query: String,
+    replacement: String,
+    case_sensitive: bool,
+) -> StudioResult<WorkspaceReplaceResult> {
+    let root = ensure_active_workspace(&state, &root_path)?;
+    replace_in_workspace_files(&root, &query, &replacement, case_sensitive)
+}
+
+#[tauri::command]
+pub fn plugins_catalog_list(
+    state: State<'_, StudioAppState>,
+    workspace_root: Option<String>,
+) -> StudioResult<Vec<CatalogPluginPack>> {
+    let ws = match workspace_root {
+        Some(ref r) if !r.trim().is_empty() => Some(ensure_active_workspace(&state, r)?),
+        _ => None,
+    };
+    list_catalog_packs(&state.paths, ws.as_deref())
+}
+
+#[tauri::command]
+pub fn plugins_install_catalog(
+    state: State<'_, StudioAppState>,
+    plugin_id: String,
+) -> StudioResult<DiscoveredPlugin> {
+    install_catalog_pack(&state.paths, &plugin_id)
+}
+
+#[tauri::command]
+pub fn plugins_uninstall_global(
+    state: State<'_, StudioAppState>,
+    plugin_id: String,
+) -> StudioResult<bool> {
+    uninstall_global_plugin(&state.paths, &plugin_id)
 }

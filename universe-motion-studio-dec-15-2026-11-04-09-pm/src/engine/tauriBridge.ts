@@ -140,6 +140,43 @@ export interface MiCommandResult {
   payload: string;
 }
 
+export interface PickedExternalFile {
+  fullPath: string;
+  fileName: string;
+  content: string;
+}
+
+export interface SavedFileAsResult {
+  savedPath: string;
+  fileName: string;
+  bytesWritten: number;
+}
+
+export interface WebPreviewLaunchResult {
+  url: string;
+  port: number;
+  openedInBrowser: boolean;
+  browserMessage: string;
+}
+
+export interface WorkspaceSearchMatch {
+  path: string;
+  line: number;
+  column: number;
+  preview: string;
+}
+
+export interface WorkspaceReplaceResult {
+  filesModified: number;
+  replacementsCount: number;
+}
+
+export interface CatalogPluginPack {
+  manifest: DiscoveredPlugin['manifest'];
+  category: string;
+  installed: boolean;
+}
+
 export interface BlazeChatStreamResult {
   requestId: string;
   personaId: string;
@@ -874,13 +911,15 @@ export const studioApi = {
     workspaceRoot: string,
     framework: string,
     task: 'build' | 'test' | 'run',
-    taskId: string
+    taskId: string,
+    releaseProfile = false
   ) =>
     invokeStudioCommand<ToolchainTaskResult>('toolchain_run_task', {
       workspaceRoot,
       framework,
       task,
       taskId,
+      releaseProfile,
     }),
   pluginsList: (workspaceRoot?: string) =>
     invokeStudioCommand<DiscoveredPlugin[]>('plugins_list', {
@@ -908,4 +947,41 @@ export const studioApi = {
     invokeStudioCommand<MiCommandResult>('debug_evaluate', { sessionId, expr }),
   debugStopSession: (sessionId: string) =>
     invokeStudioCommand<void>('debug_stop_session', { sessionId }),
+  pickFile: () => invokeStudioCommand<PickedExternalFile | null>('studio_pick_file', {}),
+  saveFileAs: (defaultName: string, content: string) =>
+    invokeStudioCommand<SavedFileAsResult | null>('studio_save_file_as', { defaultName, content }),
+  quitApp: () => invokeStudioCommand<void>('studio_quit_app', {}),
+  launchWebPreview: (workspaceRoot: string, relativeEntry: string, openExternalBrowser: boolean) =>
+    invokeStudioCommand<WebPreviewLaunchResult>('studio_launch_web_preview', {
+      workspaceRoot,
+      relativeEntry,
+      openExternalBrowser,
+    }),
+  searchInFiles: (rootPath: string, query: string, caseSensitive: boolean, maxResults = 300) =>
+    invokeStudioCommand<WorkspaceSearchMatch[]>('fs_search_in_files', {
+      rootPath,
+      query,
+      caseSensitive,
+      maxResults,
+    }),
+  replaceInFiles: (
+    rootPath: string,
+    query: string,
+    replacement: string,
+    caseSensitive: boolean
+  ) =>
+    invokeStudioCommand<WorkspaceReplaceResult>('fs_replace_in_files', {
+      rootPath,
+      query,
+      replacement,
+      caseSensitive,
+    }),
+  pluginsCatalogList: (workspaceRoot?: string) =>
+    invokeStudioCommand<CatalogPluginPack[]>('plugins_catalog_list', {
+      workspaceRoot: workspaceRoot ?? null,
+    }),
+  pluginsInstallCatalog: (pluginId: string) =>
+    invokeStudioCommand<DiscoveredPlugin>('plugins_install_catalog', { pluginId }),
+  pluginsUninstallGlobal: (pluginId: string) =>
+    invokeStudioCommand<boolean>('plugins_uninstall_global', { pluginId }),
 };

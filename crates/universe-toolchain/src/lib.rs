@@ -88,16 +88,28 @@ pub fn resolve_command_for_framework(
     framework: &str,
     task: ToolchainTaskKind,
 ) -> StudioResult<(String, Vec<String>)> {
+    resolve_command_for_framework_with_profile(workspace_root, framework, task, false)
+}
+
+pub fn resolve_command_for_framework_with_profile(
+    workspace_root: &Path,
+    framework: &str,
+    task: ToolchainTaskKind,
+    release_profile: bool,
+) -> StudioResult<(String, Vec<String>)> {
     match framework {
         "rust-gtk4" | "rust" => {
             let bin = find_binary_in_path("cargo")
                 .ok_or_else(|| StudioError::Config("`cargo` sistemde bulunamadı.".into()))?;
-            let arg = match task {
-                ToolchainTaskKind::Build => "build",
-                ToolchainTaskKind::Test => "test",
-                ToolchainTaskKind::Run => "run",
-            };
-            Ok((bin.display().to_string(), vec![arg.to_string()]))
+            let mut args = vec![match task {
+                ToolchainTaskKind::Build => "build".to_string(),
+                ToolchainTaskKind::Test => "test".to_string(),
+                ToolchainTaskKind::Run => "run".to_string(),
+            }];
+            if release_profile {
+                args.push("--release".to_string());
+            }
+            Ok((bin.display().to_string(), args))
         }
         "csharp-dotnet" | "dotnet" => {
             let bin = find_binary_in_path("dotnet")
@@ -107,7 +119,12 @@ pub fn resolve_command_for_framework(
                 ToolchainTaskKind::Test => "test",
                 ToolchainTaskKind::Run => "run",
             };
-            Ok((bin.display().to_string(), vec![arg.to_string(), "--nologo".to_string()]))
+            let mut args = vec![arg.to_string(), "--nologo".to_string()];
+            if release_profile {
+                args.push("-c".to_string());
+                args.push("Release".to_string());
+            }
+            Ok((bin.display().to_string(), args))
         }
         "android-kotlin" | "android" => {
             let gradlew = workspace_root.join("gradlew");
@@ -119,10 +136,13 @@ pub fn resolve_command_for_framework(
                     .display()
                     .to_string()
             };
-            let arg = match task {
-                ToolchainTaskKind::Build => "assembleDebug",
-                ToolchainTaskKind::Test => "testDebugUnitTest",
-                ToolchainTaskKind::Run => "installDebug",
+            let arg = match (task, release_profile) {
+                (ToolchainTaskKind::Build, true) => "assembleRelease",
+                (ToolchainTaskKind::Build, false) => "assembleDebug",
+                (ToolchainTaskKind::Test, true) => "testReleaseUnitTest",
+                (ToolchainTaskKind::Test, false) => "testDebugUnitTest",
+                (ToolchainTaskKind::Run, true) => "installRelease",
+                (ToolchainTaskKind::Run, false) => "installDebug",
             };
             Ok((bin, vec![arg.to_string()]))
         }
@@ -146,7 +166,19 @@ pub async fn run_toolchain_task(
     task_id: String,
     tx: Option<mpsc::Sender<ToolchainOutputEvent>>,
 ) -> StudioResult<ToolchainTaskResult> {
-    let (bin, args) = resolve_command_for_framework(workspace_root, framework, task)?;
+    run_toolchain_task_with_profile(workspace_root, framework, task, false, task_id, tx).await
+}
+
+pub async fn run_toolchain_task_with_profile(
+    workspace_root: &Path,
+    framework: &str,
+    task: ToolchainTaskKind,
+    release_profile: bool,
+    task_id: String,
+    tx: Option<mpsc::Sender<ToolchainOutputEvent>>,
+) -> StudioResult<ToolchainTaskResult> {
+    let (bin, args) =
+        resolve_command_for_framework_with_profile(workspace_root, framework, task, release_profile)?;
     let command_display = format!("{bin} {}", args.join(" "));
     let started = Instant::now();
 

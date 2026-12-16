@@ -1,6 +1,8 @@
 mod ipc;
+mod web_preview;
 
 use ipc::StudioAppState;
+use web_preview::LocalWebPreviewServer;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, RunEvent};
 use tracing::{info, warn};
@@ -68,6 +70,7 @@ pub fn run() {
             app.manage(SyntaxEngine::new());
             app.manage(ActiveStreamRegistry::default());
             app.manage(BlazeEditPlanStore::default());
+            app.manage(LocalWebPreviewServer::default());
 
             let dbg_handle = app.handle().clone();
             let dbg_emit = Arc::new(move |event: DebuggerEvent| {
@@ -83,6 +86,10 @@ pub fn run() {
             ipc::studio_get_config,
             ipc::studio_save_config,
             ipc::studio_pick_folder,
+            ipc::studio_pick_file,
+            ipc::studio_save_file_as,
+            ipc::studio_quit_app,
+            ipc::studio_launch_web_preview,
             ipc::sdk_probe_environment,
             ipc::project_list_recent,
             ipc::project_create,
@@ -93,6 +100,8 @@ pub fn run() {
             ipc::fs_create_entry,
             ipc::fs_rename_entry,
             ipc::fs_delete_entry,
+            ipc::fs_search_in_files,
+            ipc::fs_replace_in_files,
             ipc::git_status,
             ipc::git_diff,
             ipc::git_create_checkpoint,
@@ -141,6 +150,9 @@ pub fn run() {
             ipc::toolchain_run_task,
             ipc::plugins_list,
             ipc::plugins_toggle,
+            ipc::plugins_catalog_list,
+            ipc::plugins_install_catalog,
+            ipc::plugins_uninstall_global,
             ipc::debug_start_session,
             ipc::debug_set_breakpoint,
             ipc::debug_run,

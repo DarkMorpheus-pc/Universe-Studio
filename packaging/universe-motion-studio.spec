@@ -1,6 +1,6 @@
 Name:           universe-motion-studio
 Version:        0.1.0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Universe Motion Studio (Blaze Studio) — BlazeOS Yerel IDE
 
 License:        MIT
@@ -36,5 +36,8 @@ install -Dm0644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/co
 %{_datadir}/icons/hicolor/512x512/apps/com.blazeos.universemotionstudio.png
 
 %changelog
+* Wed Dec 16 2026 Universe Motion Studio Contributors - 0.1.0-4
+- Add comprehensive VS Code/Android Studio menus, Save As, Workspace Search/Replace, Extensions Catalog, and Smart HTTP Web Browser Runner
+
 * Wed Dec 16 2026 Universe Motion Studio Contributors - 0.1.0-1
 - Initial BlazeOS / Fedora RPM release (Stages 0-7)

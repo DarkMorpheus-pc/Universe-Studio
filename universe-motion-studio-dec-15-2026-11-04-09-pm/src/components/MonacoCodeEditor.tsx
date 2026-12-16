@@ -34,6 +34,8 @@ interface MonacoCodeEditorProps {
   diagnostics?: LspDiagnostic[];
   workspaceRoot?: string;
   readOnly?: boolean;
+  wordWrap?: boolean;
+  showMinimap?: boolean;
   onChange: (value: string) => void;
   onSaveShortcut: (latestValue: string) => void;
   onCursorChange?: (line: number, column: number) => void;
@@ -68,6 +70,8 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
   diagnostics,
   workspaceRoot,
   readOnly = false,
+  wordWrap = false,
+  showMinimap = false,
   onChange,
   onSaveShortcut,
   onCursorChange,
@@ -308,6 +312,93 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
     };
   }, [workspaceRoot, filePath, language, onNavigateToLocation]);
 
+  useEffect(() => {
+    const onCmd = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ action: string; line?: number }>).detail;
+      const editor = editorRef.current;
+      if (!detail || !editor) return;
+      const model = editor.getModel();
+      editor.focus();
+
+      switch (detail.action) {
+        case 'undo':
+          editor.trigger('menu', 'undo', null);
+          break;
+        case 'redo':
+          editor.trigger('menu', 'redo', null);
+          break;
+        case 'selectAll':
+          if (model) {
+            editor.setSelection(model.getFullModelRange());
+          }
+          break;
+        case 'cut': {
+          const sel = editor.getSelection();
+          if (model && sel && !sel.isEmpty()) {
+            const text = model.getValueInRange(sel);
+            void navigator.clipboard?.writeText(text).catch(() => {});
+            editor.executeEdits('menu-cut', [{ range: sel, text: '' }]);
+          }
+          break;
+        }
+        case 'copy': {
+          const sel = editor.getSelection();
+          if (model && sel && !sel.isEmpty()) {
+            const text = model.getValueInRange(sel);
+            void navigator.clipboard?.writeText(text).catch(() => {});
+          }
+          break;
+        }
+        case 'paste': {
+          void navigator.clipboard
+            ?.readText()
+            .then((clip) => {
+              const sel = editor.getSelection();
+              if (sel && clip) {
+                editor.executeEdits('menu-paste', [{ range: sel, text: clip }]);
+              }
+            })
+            .catch(() => {});
+          break;
+        }
+        case 'gotoLineNum':
+          if (detail.line && detail.line > 0) {
+            editor.revealLineInCenter(detail.line);
+            editor.setPosition({ lineNumber: detail.line, column: 1 });
+          }
+          break;
+        case 'runSelectedInTerminal': {
+          if (!model) break;
+          const sel = editor.getSelection();
+          let snippet = sel && !sel.isEmpty() ? model.getValueInRange(sel) : '';
+          if (!snippet.trim()) {
+            const pos = editor.getPosition();
+            if (pos) snippet = model.getLineContent(pos.lineNumber);
+          }
+          if (snippet.trim()) {
+            window.dispatchEvent(
+              new CustomEvent('blaze:terminal-command', {
+                detail: { type: 'run-text', text: snippet.trim() },
+              })
+            );
+          }
+          break;
+        }
+        default: {
+          const act = editor.getAction(detail.action);
+          if (act) {
+            void act.run();
+          } else {
+            editor.trigger('menu', detail.action, null);
+          }
+          break;
+        }
+      }
+    };
+    window.addEventListener('blaze:editor-command', onCmd);
+    return () => window.removeEventListener('blaze:editor-command', onCmd);
+  }, []);
+
   const monacoLang = resolveMonacoLanguage(filePath, language);
 
   return (
@@ -329,11 +420,11 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
           fontSize,
           fontFamily,
           fontLigatures: true,
-          minimap: { enabled: false },
+          minimap: { enabled: showMinimap },
           scrollBeyondLastLine: false,
           automaticLayout: true,
           tabSize: 2,
-          wordWrap: 'off',
+          wordWrap: wordWrap ? 'on' : 'off',
           lineNumbersMinChars: 4,
           renderLineHighlight: 'line',
           bracketPairColorization: { enabled: true },

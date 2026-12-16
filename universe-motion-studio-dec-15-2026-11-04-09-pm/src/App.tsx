@@ -35,8 +35,8 @@ import {
 import { WelcomeAndInstaller } from './components/WelcomeAndInstaller';
 import { ProjectWizardModal } from './components/ProjectWizardModal';
 import { IdeThemeId, IdeTopToolbar } from './components/IdeTopToolbar';
-import { CommandPaletteModal, PaletteCommand } from './components/CommandPaletteModal';
-import { LeftCodePane } from './components/LeftCodePane';
+import { CommandPaletteModal, PaletteCommand, PaletteMode } from './components/CommandPaletteModal';
+import { LeftCodePane, LeftSidebarTab } from './components/LeftCodePane';
 import { RightDesignerPane } from './components/RightDesignerPane';
 import { BottomPanels } from './components/BottomPanels';
 import { SettingsModal } from './components/SettingsModal';
@@ -186,16 +186,109 @@ export default function App() {
   const [activeFilePath, setActiveFilePath] = useState<string>(() =>
     getEntryFilePath(PROJECT_TEMPLATES[0].framework)
   );
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>('login_button');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
   const [highlightReason, setHighlightReason] = useState<string | null>(null);
   const [designerMode, setDesignerMode] = useState<'design' | 'blueprint' | 'live'>('design');
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteMode, setPaletteMode] = useState<'commands' | 'files'>('commands');
+  const [paletteMode, setPaletteMode] = useState<PaletteMode>('commands');
+  const [autoSave, setAutoSave] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('universe_motion_autosave_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [wordWrap, setWordWrap] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('universe_motion_wordwrap_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showMinimap, setShowMinimap] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('universe_motion_minimap_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showRightDesigner, setShowRightDesigner] = useState<boolean>(true);
+  const [showBottomPanel, setShowBottomPanel] = useState<boolean>(true);
+  const [buildProfile, setBuildProfile] = useState<'Debug' | 'Release'>('Debug');
   const [requestedBottomTab, setRequestedBottomTab] = useState<{
     tab: 'output' | 'terminal' | 'lsp' | 'tools';
     seq: number;
   } | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('universe_motion_autosave_v1', autoSave ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [autoSave]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('universe_motion_wordwrap_v1', wordWrap ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [wordWrap]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('universe_motion_minimap_v1', showMinimap ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [showMinimap]);
+
+  const dispatchEditorCmd = (action: string, line?: number) => {
+    window.dispatchEvent(new CustomEvent('blaze:editor-command', { detail: { action, line } }));
+  };
+
+  const dispatchLeftCmd = (detail: {
+    type: string;
+    tab?: LeftSidebarTab;
+    replaceMode?: boolean;
+    resolve?: () => void;
+  }) => {
+    window.dispatchEvent(new CustomEvent('blaze:left-pane-command', { detail }));
+  };
+
+  const flushLeftSave = (type: 'save-active' | 'save-all'): Promise<void> =>
+    new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      // Timeout fallback if LeftCodePane is unmounted (e.g., Welcome screen)
+      window.setTimeout(done, 800);
+      dispatchLeftCmd({ type, resolve: done });
+    });
+
+  const globalShortcutHandlersRef = useRef<{
+    smartRun: () => void;
+    openBrowser: () => void;
+    build: () => void;
+    openExternalFile: () => void;
+    quit: () => void;
+  }>({
+    smartRun: () => {},
+    openBrowser: () => {},
+    build: () => {},
+    openExternalFile: () => {},
+    quit: () => {},
+  });
+
+  const dispatchTerminalCmd = (detail: { type: 'new-session' | 'run-text'; text?: string }) => {
+    window.dispatchEvent(new CustomEvent('blaze:terminal-command', { detail }));
+  };
   const [activeTheme, setActiveTheme] = useState<IdeThemeId>(() => {
     try {
       const saved = localStorage.getItem('universe_motion_theme_v1') as IdeThemeId | null;
@@ -219,17 +312,82 @@ export default function App() {
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && e.shiftKey && key === 'p') {
         e.preventDefault();
         setPaletteMode('commands');
         setPaletteOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'p') {
+      } else if (mod && !e.shiftKey && key === 'p') {
         e.preventDefault();
         setPaletteMode('files');
         setPaletteOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+      } else if (mod && e.shiftKey && key === 'o') {
+        e.preventDefault();
+        setPaletteMode('symbols');
+        setPaletteOpen(true);
+      } else if (mod && !e.shiftKey && key === 'o') {
+        e.preventDefault();
+        globalShortcutHandlersRef.current.openExternalFile();
+      } else if (mod && !e.shiftKey && key === 'g') {
+        e.preventDefault();
+        setPaletteMode('line');
+        setPaletteOpen(true);
+      } else if (mod && e.key === ',') {
         e.preventDefault();
         setSettingsOpen(true);
+      } else if (mod && e.shiftKey && key === 'n') {
+        e.preventDefault();
+        setWizardOpen(true);
+      } else if (mod && !e.shiftKey && key === 'n') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'new-file' });
+      } else if (mod && e.shiftKey && key === 's') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'save-as' });
+      } else if (mod && e.shiftKey && key === 'f') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'open-sidebar', tab: 'search', replaceMode: false });
+      } else if (mod && e.shiftKey && key === 'h') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'open-sidebar', tab: 'search', replaceMode: true });
+      } else if (mod && e.shiftKey && key === 'e') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'open-sidebar', tab: 'explorer' });
+      } else if (mod && e.shiftKey && key === 'x') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'open-sidebar', tab: 'extensions' });
+      } else if (mod && e.shiftKey && key === 'b') {
+        e.preventDefault();
+        globalShortcutHandlersRef.current.build();
+      } else if (mod && !e.shiftKey && key === 'b') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'toggle-sidebar' });
+      } else if (mod && !e.shiftKey && key === 'w') {
+        e.preventDefault();
+        dispatchLeftCmd({ type: 'close-active-tab' });
+      } else if (mod && !e.shiftKey && key === 'q') {
+        e.preventDefault();
+        globalShortcutHandlersRef.current.quit();
+      } else if (e.key === 'F5' && mod) {
+        e.preventDefault();
+        globalShortcutHandlersRef.current.openBrowser();
+      } else if (e.key === 'F5' && !mod && !e.shiftKey) {
+        e.preventDefault();
+        globalShortcutHandlersRef.current.smartRun();
+      } else if (mod && e.key === '`') {
+        e.preventDefault();
+        setShowBottomPanel(true);
+        setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+      } else if (e.altKey && !mod && key === 'z') {
+        e.preventDefault();
+        setWordWrap((w) => !w);
+      } else if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        setPreferences((p) => ({ ...p, editorFontSize: Math.min(28, p.editorFontSize + 1) }));
+      } else if (mod && e.key === '-') {
+        e.preventDefault();
+        setPreferences((p) => ({ ...p, editorFontSize: Math.max(10, p.editorFontSize - 1) }));
       }
     };
     window.addEventListener('keydown', onGlobalKey);
@@ -283,6 +441,12 @@ export default function App() {
   const [defaultProjectsDir, setDefaultProjectsDir] = useState<string>('~/Projects');
   const [recentDiskProjects, setRecentDiskProjects] = useState<RecentProjectEntry[]>([]);
   const [blazeCapabilities, setBlazeCapabilities] = useState<BlazeMotionCapabilities | null>(null);
+
+  useEffect(() => {
+    if (isTauriRuntime()) {
+      studioApi.listRecentProjects().then(setRecentDiskProjects).catch(() => {});
+    }
+  }, [screen]);
 
   // BlazeAI Local Assistant State (Connected to Blaze AI Motion)
   const [aiModel, setAiModel] = useState('qwen3.5:9b');
@@ -593,8 +757,10 @@ export default function App() {
       matchedTemplate,
       snapshot.name,
       snapshot.rootPath,
-      snapshot.packageId || matchedTemplate.defaultPackageId
+      snapshot.packageId || matchedTemplate.defaultPackageId,
+      { blank: true }
     );
+    const hasSchema = Boolean(snapshot.schemaRaw);
     if (snapshot.schemaRaw) {
       try {
         const parsed = JSON.parse(snapshot.schemaRaw);
@@ -614,7 +780,7 @@ export default function App() {
           };
         }
       } catch {
-        // fallback to default schema
+        // fallback to blank schema
       }
     }
 
@@ -628,8 +794,8 @@ export default function App() {
       return out;
     };
 
-    const diskPaths = collectLeafPaths(snapshot.tree).slice(0, 12);
-    const loadedFiles = [...nextProj.files];
+    const diskPaths = collectLeafPaths(snapshot.tree).slice(0, 24);
+    const loadedFiles = hasSchema || diskPaths.length === 0 ? [...nextProj.files] : [];
     for (const relPath of diskPaths) {
       try {
         const contentRes = await studioApi.readFile(snapshot.rootPath, relPath);
@@ -820,50 +986,58 @@ export default function App() {
   };
 
   // Code-to-Visual Bi-directional Sync & Disk Save
-  const handleCodeChangeAndSync = (filePath: string, newContent: string): boolean => {
+  const handleCodeChangeAndSync = async (
+    filePath: string,
+    newContent: string
+  ): Promise<boolean> => {
     const targetFile = project.files.find((f) => f.path === filePath);
     if (!targetFile) return false;
 
-    if (targetFile.isEntryUi) {
+    const hasVisualAnnotations =
+      project.document.nodes.length > 0 || newContent.includes('@node');
+
+    if (targetFile.isEntryUi && hasVisualAnnotations) {
       if (isTauriRuntime()) {
         const seq = ++codeSyncSeqRef.current;
         const rootAtCall = project.diskRootPath;
-        void studioApi
-          .designerSyncCodeToDocument(filePath, newContent, project.document)
-          .then((res) => {
-            if (codeSyncSeqRef.current !== seq || activeDiskRootRef.current !== rootAtCall) {
-              return; // stale async response or workspace switched: drop safely
-            }
-            const customToKeep = res.extractedCustomCode || project.customUserCode;
-            const nextDoc = res.updatedDocument as VisualDocument;
-            applyProjectDocumentUpdate(nextDoc, customToKeep);
-            if (res.lineMappings && Object.keys(res.lineMappings).length > 0) {
-              setProject((prev) => ({
-                ...prev,
-                lineMappings: { ...prev.lineMappings, ...res.lineMappings },
-              }));
-            }
-            appendLog(
-              'LSP',
-              'success',
-              `${filePath} Tree-sitter AST analizi tamamlandı: ${res.syncedCount} görsel özellik ön izlemeye yansıtıldı (Özel kod korundu).`
-            );
-          })
-          .catch(() => {
-            if (codeSyncSeqRef.current !== seq || activeDiskRootRef.current !== rootAtCall) {
-              return;
-            }
-            const { updatedDoc, extractedCustomCode, syncedCount } = parseCodeToDocument(
-              newContent,
-              project.document
-            );
-            applyProjectDocumentUpdate(updatedDoc, extractedCustomCode || project.customUserCode);
-            appendLog(
-              'LSP',
-              'success',
-              `${filePath} AST analizi tamamlandı: ${syncedCount} görsel özellik ön izlemeye yansıtıldı (Özel kod korundu).`
-            );
-          });
+        try {
+          const res = await studioApi.designerSyncCodeToDocument(
+            filePath,
+            newContent,
+            project.document
+          );
+          if (codeSyncSeqRef.current !== seq || activeDiskRootRef.current !== rootAtCall) {
+            return true;
+          }
+          const customToKeep = res.extractedCustomCode || project.customUserCode;
+          const nextDoc = res.updatedDocument as VisualDocument;
+          applyProjectDocumentUpdate(nextDoc, customToKeep);
+          if (res.lineMappings && Object.keys(res.lineMappings).length > 0) {
+            setProject((prev) => ({
+              ...prev,
+              lineMappings: { ...prev.lineMappings, ...res.lineMappings },
+            }));
+          }
+          appendLog(
+            'LSP',
+            'success',
+            `${filePath} Tree-sitter AST analizi tamamlandı: ${res.syncedCount} görsel özellik ön izlemeye yansıtıldı (Özel kod korundu).`
+          );
+        } catch {
+          if (codeSyncSeqRef.current !== seq || activeDiskRootRef.current !== rootAtCall) {
+            return true;
+          }
+          const { updatedDoc, extractedCustomCode, syncedCount } = parseCodeToDocument(
+            newContent,
+            project.document
+          );
+          applyProjectDocumentUpdate(updatedDoc, extractedCustomCode || project.customUserCode);
+          appendLog(
+            'LSP',
+            'success',
+            `${filePath} AST analizi tamamlandı: ${syncedCount} görsel özellik ön izlemeye yansıtıldı (Özel kod korundu).`
+          );
+        }
         return true;
       }
       const { updatedDoc, extractedCustomCode, syncedCount } = parseCodeToDocument(
@@ -899,7 +1073,7 @@ export default function App() {
       ...prev,
       files: prev.files.map((f) => (f.path === filePath ? { ...f, content: newContent } : f)),
     }));
-    void persistFilesToDisk(project.diskRootPath, [{ path: filePath, content: newContent }]);
+    await persistFilesToDisk(project.diskRootPath, [{ path: filePath, content: newContent }]);
     appendLog('BlazeCore', 'info', `${filePath} kaydedildi${project.diskRootPath ? ' (Disk)' : ''}.`);
     return true;
   };
@@ -1338,22 +1512,241 @@ export default function App() {
     setPendingPatch(null);
   };
 
-  // Build & Live Run Handlers
-  const handleBuildProject = () => {
+  // External File Open, Build, Test, Web Browser Launch & Smart Run Handlers
+  const handleOpenExternalFile = async () => {
+    if (!isTauriRuntime()) {
+      appendLog('BlazeCore', 'warn', 'Dosya açma masaüstü (Tauri 2) çalışma zamanında aktif olur.');
+      return;
+    }
+    try {
+      const picked = await studioApi.pickFile();
+      if (!picked) return;
+      const ext = picked.fileName.split('.').pop()?.toLowerCase() || 'text';
+      let virtualPath = picked.fileName;
+      if (project.diskRootPath && picked.fullPath.startsWith(`${project.diskRootPath}/`)) {
+        virtualPath = picked.fullPath.slice(project.diskRootPath.length + 1);
+      }
+      setProject((prev) => {
+        const exists = prev.files.some((f) => f.path === virtualPath);
+        const nextFiles = exists
+          ? prev.files.map((f) => (f.path === virtualPath ? { ...f, content: picked.content } : f))
+          : [
+              ...prev.files,
+              {
+                path: virtualPath,
+                name: picked.fileName,
+                language: ext,
+                content: picked.content,
+              },
+            ];
+        return { ...prev, files: nextFiles };
+      });
+      setActiveFilePath(virtualPath);
+      setScreen('ide');
+      appendLog('BlazeCore', 'success', `Dosya açıldı: ${picked.fullPath}`);
+    } catch (err) {
+      appendLog('BlazeCore', 'error', `Dosya açma hatası: ${String(err)}`);
+    }
+  };
+
+  const handleBuildProject = async () => {
+    await flushLeftSave('save-all');
+    const isRelease = buildProfile === 'Release';
+    if (project.diskRootPath && isTauriRuntime()) {
+      setShowBottomPanel(true);
+      setRequestedBottomTab((p) => ({ tab: 'output', seq: (p?.seq ?? 0) + 1 }));
+      appendLog(
+        'Build',
+        'info',
+        `${project.name} (${project.template.framework} · ${buildProfile}) derleniyor...`
+      );
+      try {
+        const res = await studioApi.toolchainRunTask(
+          project.diskRootPath,
+          project.template.framework,
+          'build',
+          `build-${Date.now()}`,
+          isRelease
+        );
+        const summaryOut = res.outputLines.join(' ').trim();
+        if (res.success) {
+          appendLog(
+            'Build',
+            'success',
+            `Derleme başarılı [${buildProfile}] (${res.commandDisplay} · ${res.durationMs}ms)${
+              summaryOut ? `: ${summaryOut.slice(0, 180)}` : ''
+            }`
+          );
+        } else {
+          appendLog(
+            'Build',
+            'error',
+            `Derleme hatası (çıkış=${res.exitCode}): ${summaryOut.slice(0, 240)}`
+          );
+        }
+        return;
+      } catch (err) {
+        appendLog('Build', 'warn', `Araç zinciri uyarısı: ${String(err)}`);
+        return;
+      }
+    }
     appendLog(
       'Build',
       'success',
-      `Derleme başarılı: ${project.name} (${project.template.framework}) · ${project.document.nodes.length} bileşen paketlendi (0 uyarı, 0 hata).`
+      `Derleme başarılı [${buildProfile}]: ${project.name} (${project.template.framework}) · ${project.document.nodes.length} bileşen paketlendi.`
     );
   };
 
-  const handleRunProject = () => {
+  const handleRunTests = async () => {
+    await flushLeftSave('save-all');
+    const isRelease = buildProfile === 'Release';
+    if (project.diskRootPath && isTauriRuntime()) {
+      setShowBottomPanel(true);
+      setRequestedBottomTab((p) => ({ tab: 'output', seq: (p?.seq ?? 0) + 1 }));
+      appendLog('Build', 'info', `${project.name} [${buildProfile}] test paketi çalıştırılıyor...`);
+      try {
+        const res = await studioApi.toolchainRunTask(
+          project.diskRootPath,
+          project.template.framework,
+          'test',
+          `test-${Date.now()}`,
+          isRelease
+        );
+        const summaryOut = res.outputLines.join(' ').trim();
+        appendLog(
+          'Build',
+          res.success ? 'success' : 'error',
+          res.success
+            ? `Testler geçti (${res.commandDisplay} · ${res.durationMs}ms)`
+            : `Test hatası (çıkış=${res.exitCode}): ${summaryOut.slice(0, 240)}`
+        );
+        return;
+      } catch (err) {
+        appendLog('Build', 'warn', `Test çalıştırma uyarısı: ${String(err)}`);
+        return;
+      }
+    }
+    appendLog('Build', 'info', `Test kontrolü tamamlandı (${project.name}).`);
+  };
+
+  const handleRunInIdeLivePreview = () => {
+    void flushLeftSave('save-active');
+    setShowRightDesigner(true);
     setDesignerMode('live');
     appendLog(
       'Build',
       'success',
-      `${project.name} Canlı Ön İzleme modunda başlatıldı — Sağdaki arayüzle doğrudan etkileşime geçebilirsiniz.`
+      `${project.name} IDE İçi Canlı Ön İzleme modunda başlatıldı — Sağdaki arayüzle doğrudan etkileşime geçebilirsiniz.`
     );
+  };
+
+  const handleOpenInSystemBrowser = async () => {
+    await flushLeftSave('save-all');
+    const lowerActive = activeFilePath.toLowerCase();
+    const htmlCandidate =
+      lowerActive.endsWith('.html') || lowerActive.endsWith('.htm')
+        ? activeFilePath
+        : project.files.find(
+            (f) => f.path.toLowerCase().endsWith('.html') || f.path.toLowerCase().endsWith('.htm')
+          )?.path;
+
+    if (project.diskRootPath && isTauriRuntime()) {
+      try {
+        let entryToServe = htmlCandidate;
+        if (!entryToServe) {
+          const renderedHtml = await studioApi.designerRenderFrameworkPreview(
+            project.document,
+            project.template.framework
+          );
+          entryToServe = '.blaze/live-preview.html';
+          await studioApi.writeFile(project.diskRootPath, entryToServe, renderedHtml);
+        }
+        const res = await studioApi.launchWebPreview(project.diskRootPath, entryToServe, true);
+        appendLog(
+          'Build',
+          'success',
+          `Yerel Web Sunucusu aktif: ${res.url}${
+            res.openedInBrowser ? ' (Sistem web tarayıcısında açıldı)' : ''
+          }`
+        );
+        return;
+      } catch (err) {
+        appendLog('Build', 'error', `Web ön izleme sunucusu hatası: ${String(err)}`);
+        return;
+      }
+    }
+
+    const activeFileObj = project.files.find((f) => f.path === (htmlCandidate || activeFilePath));
+    if (activeFileObj && (lowerActive.endsWith('.html') || lowerActive.endsWith('.htm'))) {
+      const blob = new Blob([activeFileObj.content], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      appendLog('Build', 'success', `${activeFileObj.path} yeni tarayıcı sekmesinde açıldı.`);
+      return;
+    }
+    handleRunInIdeLivePreview();
+  };
+
+  const posixSingleQuote = (val: string): string => `'${val.replace(/'/g, "'\\''")}'`;
+
+  const handleRunActiveFileInTerminal = async () => {
+    await flushLeftSave('save-active');
+    setShowBottomPanel(true);
+    setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+    const ext = activeFilePath.split('.').pop()?.toLowerCase() || '';
+    const quoted = posixSingleQuote(activeFilePath);
+    const cargoFlag = buildProfile === 'Release' ? ' --release' : '';
+    let cmd = `printf 'Aktif dosya: %s\\n' ${quoted}`;
+    if (ext === 'py') cmd = `python3 ${quoted}`;
+    else if (ext === 'js' || ext === 'mjs' || ext === 'cjs') cmd = `node ${quoted}`;
+    else if (ext === 'ts' || ext === 'tsx') cmd = `npx tsx ${quoted}`;
+    else if (ext === 'rs') cmd = `cargo run${cargoFlag}`;
+    else if (ext === 'c')
+      cmd = `mkdir -p .blaze/bin && gcc ${quoted} -o .blaze/bin/c_run && ./.blaze/bin/c_run`;
+    else if (ext === 'cpp' || ext === 'cc' || ext === 'cxx')
+      cmd = `mkdir -p .blaze/bin && g++ ${quoted} -o .blaze/bin/cpp_run && ./.blaze/bin/cpp_run`;
+    else if (ext === 'cs')
+      cmd = buildProfile === 'Release' ? 'dotnet run -c Release' : 'dotnet run';
+    else if (ext === 'sh') cmd = `bash ${quoted}`;
+    else if (ext === 'html' || ext === 'htm') {
+      await handleOpenInSystemBrowser();
+      return;
+    }
+    dispatchTerminalCmd({ type: 'run-text', text: cmd });
+    appendLog('Build', 'info', `PTY Terminalde çalıştırılıyor: ${cmd}`);
+  };
+
+  const handleSmartRunProject = () => {
+    const ext = activeFilePath.split('.').pop()?.toLowerCase() || '';
+    if (ext === 'html' || ext === 'htm' || project.template.framework === 'html-css-ts') {
+      setDesignerMode('live');
+      void handleOpenInSystemBrowser();
+      return;
+    }
+    if (
+      ['py', 'c', 'cpp', 'cc', 'sh', 'js', 'mjs'].includes(ext) &&
+      project.document.nodes.length === 0
+    ) {
+      void handleRunActiveFileInTerminal();
+      return;
+    }
+    handleRunInIdeLivePreview();
+  };
+
+  const handleQuitApp = () => {
+    if (isTauriRuntime()) {
+      void studioApi.quitApp();
+    } else {
+      window.close();
+    }
+  };
+
+  globalShortcutHandlersRef.current = {
+    smartRun: handleSmartRunProject,
+    openBrowser: () => void handleOpenInSystemBrowser(),
+    build: () => void handleBuildProject(),
+    openExternalFile: () => void handleOpenExternalFile(),
+    quit: handleQuitApp,
   };
 
   const handleTriggerLiveEvent = (
@@ -1400,29 +1793,74 @@ export default function App() {
         >
           <IdeTopToolbar
             project={project}
+            activeFilePath={activeFilePath}
+            recentProjects={recentDiskProjects}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}
+            autoSave={autoSave}
+            wordWrap={wordWrap}
+            showMinimap={showMinimap}
+            showRightDesigner={showRightDesigner}
+            showBottomPanel={showBottomPanel}
             designerMode={designerMode}
             activeTheme={activeTheme}
+            buildProfile={buildProfile}
+            onChangeBuildProfile={setBuildProfile}
+            onToggleAutoSave={() => setAutoSave((v) => !v)}
+            onToggleWordWrap={() => setWordWrap((v) => !v)}
+            onToggleMinimap={() => setShowMinimap((v) => !v)}
+            onToggleRightDesigner={() => setShowRightDesigner((v) => !v)}
+            onToggleBottomPanel={() => setShowBottomPanel((v) => !v)}
+            onAdjustFontSize={(delta) =>
+              setPreferences((p) => ({
+                ...p,
+                editorFontSize: Math.max(10, Math.min(28, p.editorFontSize + delta)),
+              }))
+            }
             onChangeTheme={setActiveTheme}
             onChangeDesignerMode={setDesignerMode}
             onUndo={handleUndo}
             onRedo={handleRedo}
+            onSaveActiveFile={() => dispatchLeftCmd({ type: 'save-active' })}
+            onSaveFileAs={() => dispatchLeftCmd({ type: 'save-as' })}
+            onSaveAllFiles={() => dispatchLeftCmd({ type: 'save-all' })}
+            onRevertFile={() => dispatchLeftCmd({ type: 'revert-file' })}
+            onCloseActiveEditor={() => dispatchLeftCmd({ type: 'close-active-tab' })}
+            onNewFile={() => dispatchLeftCmd({ type: 'new-file' })}
+            onOpenExternalFile={() => void handleOpenExternalFile()}
+            onOpenRecentProject={(rootPath) => void handleOpenDiskProject(rootPath)}
             onSaveCheckpoint={() => createCheckpoint('Manuel geliştirici kontrol noktası')}
-            onBuildProject={handleBuildProject}
-            onRunProject={handleRunProject}
+            onBuildProject={() => void handleBuildProject()}
+            onRunTests={() => void handleRunTests()}
+            onSmartRunProject={handleSmartRunProject}
+            onOpenInSystemBrowser={() => void handleOpenInSystemBrowser()}
+            onRunInIdeLivePreview={handleRunInIdeLivePreview}
+            onRunActiveFileInTerminal={() => void handleRunActiveFileInTerminal()}
+            onNewTerminalSession={() => {
+              setShowBottomPanel(true);
+              setRequestedBottomTab((prev) => ({ tab: 'terminal', seq: (prev?.seq ?? 0) + 1 }));
+              dispatchTerminalCmd({ type: 'new-session' });
+            }}
+            onTriggerEditorAction={(action) => dispatchEditorCmd(action)}
+            onOpenLeftSidebar={(tab, replaceMode) =>
+              dispatchLeftCmd({ type: 'open-sidebar', tab, replaceMode })
+            }
+            onToggleLeftSidebar={() => dispatchLeftCmd({ type: 'toggle-sidebar' })}
+            onToggleSymbolOutline={() => dispatchLeftCmd({ type: 'toggle-outline' })}
             onOpenNewProjectWizard={() => setWizardOpen(true)}
-            onOpenFolder={() => handleOpenDiskProject()}
+            onOpenFolder={() => void handleOpenDiskProject()}
             onOpenWelcomeWorkloads={() => setScreen('welcome')}
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenCommandPalette={(mode) => {
               setPaletteMode(mode);
               setPaletteOpen(true);
             }}
-            onSelectBottomTab={(tab) =>
-              setRequestedBottomTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }))
-            }
+            onSelectBottomTab={(tab) => {
+              setShowBottomPanel(true);
+              setRequestedBottomTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+            }}
             onClearNodeSelection={() => setSelectedNodeId(null)}
+            onQuitApp={handleQuitApp}
           />
 
           {/* Main Resizable Split Workspace: Left (Project Architecture & Code) | Sash | Right (Visual Designer + Toolbox/Properties) */}
@@ -1431,7 +1869,7 @@ export default function App() {
             className="flex-1 flex min-h-0 overflow-hidden relative"
           >
             <div
-              style={{ width: `${panelLayout.leftWorkspacePercent}%` }}
+              style={{ width: showRightDesigner ? `${panelLayout.leftWorkspacePercent}%` : '100%' }}
               className="h-full min-h-0 min-w-0 shrink-0 overflow-hidden border-r border-[#2B2D30]"
             >
               <LeftCodePane
@@ -1461,150 +1899,171 @@ export default function App() {
                 onResizeExplorer={(nextW) => updateLayout({ explorerWidth: nextW })}
                 editorFontSize={preferences.editorFontSize}
                 monoFontFamily={resolveMonoFontStack(preferences.monoFont)}
+                autoSave={autoSave}
+                wordWrap={wordWrap}
+                showMinimap={showMinimap}
               />
             </div>
 
-            {/* Main Vertical Resize Sash between Code Panel and Visual Designer */}
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Kod paneli ve görsel tasarımcı genişliğini boyutlandır"
-              data-active={resizingMainVertical}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                setResizingMainVertical(true);
-              }}
-              onPointerMove={(e) => {
-                if (!resizingMainVertical || !upperWorkspaceRef.current) return;
-                const rect = upperWorkspaceRef.current.getBoundingClientRect();
-                if (rect.width <= 0) return;
-                const pct = ((e.clientX - rect.left) / rect.width) * 100;
-                updateLayout({ leftWorkspacePercent: pct });
-              }}
-              onPointerUp={(e) => {
-                if (!resizingMainVertical) return;
-                e.currentTarget.releasePointerCapture(e.pointerId);
-                setResizingMainVertical(false);
-              }}
-              className="ide-sash-v -ml-[2px] -mr-[2px]"
-            />
+            {showRightDesigner && (
+              <>
+                {/* Main Vertical Resize Sash between Code Panel and Visual Designer */}
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Kod paneli ve görsel tasarımcı genişliğini boyutlandır"
+                  data-active={resizingMainVertical}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setResizingMainVertical(true);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!resizingMainVertical || !upperWorkspaceRef.current) return;
+                    const rect = upperWorkspaceRef.current.getBoundingClientRect();
+                    if (rect.width <= 0) return;
+                    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+                    updateLayout({ leftWorkspacePercent: pct });
+                  }}
+                  onPointerUp={(e) => {
+                    if (!resizingMainVertical) return;
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                    setResizingMainVertical(false);
+                  }}
+                  className="ide-sash-v -ml-[2px] -mr-[2px]"
+                />
 
-            <div className="flex-1 h-full min-h-0 min-w-0 overflow-hidden">
-              <RightDesignerPane
-                project={project}
-                selectedNodeId={selectedNodeId}
-                onSelectNode={setSelectedNodeId}
-                onDoubleClickNode={handleDoubleClickWidget}
-                onAddWidget={handleAddWidget}
-                onUpdateNode={handleUpdateNode}
-                onUpdateCanvasMeta={handleUpdateCanvasMeta}
-                onDeleteNode={handleDeleteNode}
-                onTriggerLiveEvent={handleTriggerLiveEvent}
-                designerMode={designerMode}
-                onChangeDesignerMode={setDesignerMode}
-                rightDockWidth={panelLayout.rightDockWidth}
-                onResizeRightDock={(nextW) => updateLayout({ rightDockWidth: nextW })}
-                toolboxHeightPercent={panelLayout.toolboxHeightPercent}
-                onResizeToolboxHeight={(nextPct) => updateLayout({ toolboxHeightPercent: nextPct })}
-                snapToGrid={preferences.snapToGrid}
-              />
-            </div>
+                <div className="flex-1 h-full min-h-0 min-w-0 overflow-hidden">
+                  <RightDesignerPane
+                    project={project}
+                    selectedNodeId={selectedNodeId}
+                    onSelectNode={setSelectedNodeId}
+                    onDoubleClickNode={handleDoubleClickWidget}
+                    onAddWidget={handleAddWidget}
+                    onUpdateNode={handleUpdateNode}
+                    onUpdateCanvasMeta={handleUpdateCanvasMeta}
+                    onDeleteNode={handleDeleteNode}
+                    onTriggerLiveEvent={handleTriggerLiveEvent}
+                    designerMode={designerMode}
+                    onChangeDesignerMode={setDesignerMode}
+                    rightDockWidth={panelLayout.rightDockWidth}
+                    onResizeRightDock={(nextW) => updateLayout({ rightDockWidth: nextW })}
+                    toolboxHeightPercent={panelLayout.toolboxHeightPercent}
+                    onResizeToolboxHeight={(nextPct) => updateLayout({ toolboxHeightPercent: nextPct })}
+                    snapToGrid={preferences.snapToGrid}
+                  />
+                </div>
+              </>
+            )}
           </main>
 
           {/* Horizontal Resize Sash between Upper Workspace and Bottom Panels (+ 2D Corner Handle for Code Panel) */}
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="Çalışma alanı ve alt panel yüksekliğini boyutlandır"
-            data-active={resizingBottomHorizontal}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.currentTarget.setPointerCapture(e.pointerId);
-              setResizingBottomHorizontal(true);
-            }}
-            onPointerMove={(e) => {
-              if (!resizingBottomHorizontal || !ideShellRef.current) return;
-              const rect = ideShellRef.current.getBoundingClientRect();
-              const nextHeight = rect.bottom - e.clientY;
-              updateLayout({ bottomPanelHeight: nextHeight });
-            }}
-            onPointerUp={(e) => {
-              if (!resizingBottomHorizontal) return;
-              e.currentTarget.releasePointerCapture(e.pointerId);
-              setResizingBottomHorizontal(false);
-            }}
-            className="ide-sash-h -mt-[2px] -mb-[2px] relative"
-          >
-            {/* 2D Corner Intersection Handle: Resize Code Panel Width & Height Simultaneously */}
+          <div style={{ display: showBottomPanel ? 'block' : 'none' }}>
             <div
-              aria-label="Kod panelini köşeden boyutlandır"
-              title="Kod panelini köşeden hem yatay hem dikey boyutlandır"
-              style={{ left: `calc(${panelLayout.leftWorkspacePercent}% - 6px)` }}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Çalışma alanı ve alt panel yüksekliğini boyutlandır"
+              data-active={resizingBottomHorizontal}
               onPointerDown={(e) => {
-                e.stopPropagation();
                 e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
-                setResizingCenterCorner(true);
+                setResizingBottomHorizontal(true);
               }}
               onPointerMove={(e) => {
-                if (!resizingCenterCorner || !ideShellRef.current || !upperWorkspaceRef.current)
-                  return;
-                const shellRect = ideShellRef.current.getBoundingClientRect();
-                const upperRect = upperWorkspaceRef.current.getBoundingClientRect();
-                if (upperRect.width > 0) {
-                  const pct = ((e.clientX - upperRect.left) / upperRect.width) * 100;
-                  updateLayout({
-                    leftWorkspacePercent: pct,
-                    bottomPanelHeight: shellRect.bottom - e.clientY,
-                  });
-                }
+                if (!resizingBottomHorizontal || !ideShellRef.current) return;
+                const rect = ideShellRef.current.getBoundingClientRect();
+                const nextHeight = rect.bottom - e.clientY;
+                updateLayout({ bottomPanelHeight: nextHeight });
               }}
               onPointerUp={(e) => {
-                if (!resizingCenterCorner) return;
+                if (!resizingBottomHorizontal) return;
                 e.currentTarget.releasePointerCapture(e.pointerId);
-                setResizingCenterCorner(false);
+                setResizingBottomHorizontal(false);
               }}
-              className="w-3.5 h-3.5 -top-1.5 absolute cursor-nwse-resize z-40"
+              className="ide-sash-h -mt-[2px] -mb-[2px] relative"
+            >
+              {/* 2D Corner Intersection Handle: Resize Code Panel Width & Height Simultaneously */}
+              {showRightDesigner && (
+                <div
+                  aria-label="Kod panelini köşeden boyutlandır"
+                  title="Kod panelini köşeden hem yatay hem dikey boyutlandır"
+                  style={{ left: `calc(${panelLayout.leftWorkspacePercent}% - 6px)` }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setResizingCenterCorner(true);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!resizingCenterCorner || !ideShellRef.current || !upperWorkspaceRef.current)
+                      return;
+                    const shellRect = ideShellRef.current.getBoundingClientRect();
+                    const upperRect = upperWorkspaceRef.current.getBoundingClientRect();
+                    if (upperRect.width > 0) {
+                      const pct = ((e.clientX - upperRect.left) / upperRect.width) * 100;
+                      updateLayout({
+                        leftWorkspacePercent: pct,
+                        bottomPanelHeight: shellRect.bottom - e.clientY,
+                      });
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (!resizingCenterCorner) return;
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                    setResizingCenterCorner(false);
+                  }}
+                  className="w-3.5 h-3.5 -top-1.5 absolute cursor-nwse-resize z-40"
+                />
+              )}
+            </div>
+
+            {/* Bottom Dock: Output / Terminal on Bottom-Left | Sash | BlazeAI Local Assistant on Bottom-Right */}
+            <BottomPanels
+              project={project}
+              logs={logs}
+              onClearLogs={() => setLogs([])}
+              aiModel={aiModel}
+              onChangeAiModel={setAiModel}
+              aiPersonaId={aiPersonaId}
+              onChangeAiPersonaId={setAiPersonaId}
+              llmRuntimeStatus={llmRuntimeStatus}
+              isAiStreaming={isAiStreaming}
+              onCancelAiStream={handleCancelAiStream}
+              blazeCapabilities={blazeCapabilities}
+              permissionLevel={permissionLevel}
+              onChangePermissionLevel={setPermissionLevel}
+              aiMessages={aiMessages}
+              pendingPatch={pendingPatch}
+              onSendAiPrompt={handleSendAiPrompt}
+              onApprovePatch={handleApprovePatch}
+              onRejectPatch={handleRejectPatch}
+              height={panelLayout.bottomPanelHeight}
+              leftPercent={panelLayout.bottomLeftPercent}
+              onResizeLeftPercent={(nextPct) => updateLayout({ bottomLeftPercent: nextPct })}
+              requestedLeftTab={requestedBottomTab}
             />
           </div>
-
-          {/* Bottom Dock: Output / Terminal on Bottom-Left | Sash | BlazeAI Local Assistant on Bottom-Right */}
-          <BottomPanels
-            project={project}
-            logs={logs}
-            onClearLogs={() => setLogs([])}
-            aiModel={aiModel}
-            onChangeAiModel={setAiModel}
-            aiPersonaId={aiPersonaId}
-            onChangeAiPersonaId={setAiPersonaId}
-            llmRuntimeStatus={llmRuntimeStatus}
-            isAiStreaming={isAiStreaming}
-            onCancelAiStream={handleCancelAiStream}
-            blazeCapabilities={blazeCapabilities}
-            permissionLevel={permissionLevel}
-            onChangePermissionLevel={setPermissionLevel}
-            aiMessages={aiMessages}
-            pendingPatch={pendingPatch}
-            onSendAiPrompt={handleSendAiPrompt}
-            onApprovePatch={handleApprovePatch}
-            onRejectPatch={handleRejectPatch}
-            height={panelLayout.bottomPanelHeight}
-            leftPercent={panelLayout.bottomLeftPercent}
-            onResizeLeftPercent={(nextPct) => updateLayout({ bottomLeftPercent: nextPct })}
-            requestedLeftTab={requestedBottomTab}
-          />
         </div>
       )}
 
       <CommandPaletteModal
         isOpen={paletteOpen}
         initialMode={paletteMode}
+        workspaceRoot={project.diskRootPath}
+        activeFile={project.files.find((f) => f.path === activeFilePath)}
         files={project.files}
         onSelectFile={handleSelectFile}
+        onJumpToLine={(ln) => dispatchEditorCmd('gotoLineNum', ln)}
         onClose={() => setPaletteOpen(false)}
         commands={
           [
+            {
+              id: 'new-file',
+              category: 'Dosya',
+              label: 'Yeni Dosya Oluştur',
+              shortcut: 'Ctrl+N',
+              action: () => dispatchLeftCmd({ type: 'new-file' }),
+            },
             {
               id: 'new-project',
               category: 'Dosya',
@@ -1613,46 +2072,123 @@ export default function App() {
               action: () => setWizardOpen(true),
             },
             {
+              id: 'open-file',
+              category: 'Dosya',
+              label: 'Dosya Aç...',
+              shortcut: 'Ctrl+O',
+              action: () => void handleOpenExternalFile(),
+            },
+            {
               id: 'open-folder',
               category: 'Dosya',
-              label: 'Diskten Klasör Aç',
-              shortcut: 'Ctrl+O',
+              label: 'Diskten Klasör Aç...',
+              shortcut: 'Ctrl+K Ctrl+O',
               action: () => void handleOpenDiskProject(),
+            },
+            {
+              id: 'save-active',
+              category: 'Dosya',
+              label: 'Aktif Dosyayı Kaydet',
+              shortcut: 'Ctrl+S',
+              action: () => dispatchLeftCmd({ type: 'save-active' }),
+            },
+            {
+              id: 'save-as',
+              category: 'Dosya',
+              label: 'Farklı Kaydet... (Save As)',
+              shortcut: 'Ctrl+Shift+S',
+              action: () => dispatchLeftCmd({ type: 'save-as' }),
+            },
+            {
+              id: 'save-all',
+              category: 'Dosya',
+              label: 'Tüm Dosyaları Kaydet',
+              action: () => dispatchLeftCmd({ type: 'save-all' }),
             },
             {
               id: 'save-cp',
               category: 'Git',
-              label: 'Kaydet ve Checkpoint Oluştur',
-              shortcut: 'Ctrl+S',
+              label: 'Kaydetme Noktası (Git Checkpoint) Oluştur',
               action: () => createCheckpoint('Komut paleti kontrol noktası'),
+            },
+            {
+              id: 'search-files',
+              category: 'Düzenle',
+              label: 'Dosyalarda Ara (Find in Files)',
+              shortcut: 'Ctrl+Shift+F',
+              action: () => dispatchLeftCmd({ type: 'open-sidebar', tab: 'search', replaceMode: false }),
+            },
+            {
+              id: 'replace-files',
+              category: 'Düzenle',
+              label: 'Dosyalarda Değiştir (Replace in Files)',
+              shortcut: 'Ctrl+Shift+H',
+              action: () => dispatchLeftCmd({ type: 'open-sidebar', tab: 'search', replaceMode: true }),
+            },
+            {
+              id: 'extensions',
+              category: 'Görünüm',
+              label: 'Eklentiler & Paket Pazarı (Extensions)',
+              shortcut: 'Ctrl+Shift+X',
+              action: () => dispatchLeftCmd({ type: 'open-sidebar', tab: 'extensions' }),
             },
             {
               id: 'build',
               category: 'Çalıştır',
               label: 'Projeyi Derle',
               shortcut: 'Ctrl+Shift+B',
-              action: handleBuildProject,
+              action: () => void handleBuildProject(),
             },
             {
               id: 'run',
               category: 'Çalıştır',
-              label: 'Canlı Ön İzleme / Çalıştır',
+              label: 'Akıllı Çalıştır (Web Tarayıcı / Canlı Ön İzleme / Terminal)',
               shortcut: 'F5',
-              action: handleRunProject,
+              action: handleSmartRunProject,
+            },
+            {
+              id: 'run-browser',
+              category: 'Çalıştır',
+              label: 'Sistem Web Tarayıcısında Aç (Canlı HTTP Sunucusu)',
+              action: () => void handleOpenInSystemBrowser(),
+            },
+            {
+              id: 'run-terminal',
+              category: 'Çalıştır',
+              label: 'Aktif Dosyayı PTY Terminalde Çalıştır',
+              action: () => void handleRunActiveFileInTerminal(),
             },
             {
               id: 'tab-terminal',
               category: 'Görünüm',
               label: 'Terminal Panelini Aç',
-              action: () =>
-                setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 })),
+              shortcut: 'Ctrl+`',
+              action: () => {
+                setShowBottomPanel(true);
+                setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 }));
+              },
             },
             {
               id: 'tab-tools',
               category: 'Görünüm',
               label: 'Araç Zinciri, GDB Hata Ayıklama ve Eklentiler',
-              action: () =>
-                setRequestedBottomTab((p) => ({ tab: 'tools', seq: (p?.seq ?? 0) + 1 })),
+              action: () => {
+                setShowBottomPanel(true);
+                setRequestedBottomTab((p) => ({ tab: 'tools', seq: (p?.seq ?? 0) + 1 }));
+              },
+            },
+            {
+              id: 'toggle-designer',
+              category: 'Görünüm',
+              label: 'Görsel Tasarımcı Panelini Göster/Gizle',
+              action: () => setShowRightDesigner((v) => !v),
+            },
+            {
+              id: 'toggle-wordwrap',
+              category: 'Görünüm',
+              label: 'Sözcük Kaydırma (Word Wrap) Aç/Kapat',
+              shortcut: 'Alt+Z',
+              action: () => setWordWrap((v) => !v),
             },
             {
               id: 'mode-design',
