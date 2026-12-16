@@ -34,7 +34,8 @@ import {
 } from './engine/layoutMath';
 import { WelcomeAndInstaller } from './components/WelcomeAndInstaller';
 import { ProjectWizardModal } from './components/ProjectWizardModal';
-import { IdeTopToolbar } from './components/IdeTopToolbar';
+import { IdeThemeId, IdeTopToolbar } from './components/IdeTopToolbar';
+import { CommandPaletteModal, PaletteCommand } from './components/CommandPaletteModal';
 import { LeftCodePane } from './components/LeftCodePane';
 import { RightDesignerPane } from './components/RightDesignerPane';
 import { BottomPanels } from './components/BottomPanels';
@@ -176,7 +177,7 @@ export default function App() {
 
   // Active Project & IDE Workspace State
   const [project, setProject] = useState<ActiveProject>(() =>
-    createInitialProject(PROJECT_TEMPLATES[0], 'BlazeAuthPortal')
+    createInitialProject(PROJECT_TEMPLATES[0], 'YeniProje', '~/Projects/YeniProje', undefined, { blank: true })
   );
   const activeDiskRootRef = useRef<string | undefined>(project.diskRootPath);
   activeDiskRootRef.current = project.diskRootPath;
@@ -189,6 +190,51 @@ export default function App() {
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
   const [highlightReason, setHighlightReason] = useState<string | null>(null);
   const [designerMode, setDesignerMode] = useState<'design' | 'blueprint' | 'live'>('design');
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMode, setPaletteMode] = useState<'commands' | 'files'>('commands');
+  const [requestedBottomTab, setRequestedBottomTab] = useState<{
+    tab: 'output' | 'terminal' | 'lsp' | 'tools';
+    seq: number;
+  } | null>(null);
+  const [activeTheme, setActiveTheme] = useState<IdeThemeId>(() => {
+    try {
+      const saved = localStorage.getItem('universe_motion_theme_v1') as IdeThemeId | null;
+      if (saved && ['blaze-dark', 'vscode-dark', 'android-darcula', 'midnight-obsidian'].includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'blaze-dark';
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.ideTheme = activeTheme;
+    try {
+      localStorage.setItem('universe_motion_theme_v1', activeTheme);
+    } catch {
+      // ignore
+    }
+  }, [activeTheme]);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPaletteMode('commands');
+        setPaletteOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPaletteMode('files');
+        setPaletteOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
 
   // Main Splitters & 2D Corner Resize States
   const ideShellRef = useRef<HTMLDivElement>(null);
@@ -657,7 +703,7 @@ export default function App() {
     initPerm: AiPermissionLevel = 2
   ) => {
     const resolvedFullLocation = location || `${defaultProjectsDir.replace(/\/$/, '')}/${projectName}`;
-    const newProj = createInitialProject(template, projectName, resolvedFullLocation, packageId);
+    const newProj = createInitialProject(template, projectName, resolvedFullLocation, packageId, { blank: true });
     const entryPath = getEntryFilePath(template.framework);
 
     if (isTauriRuntime()) {
@@ -1356,6 +1402,10 @@ export default function App() {
             project={project}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}
+            designerMode={designerMode}
+            activeTheme={activeTheme}
+            onChangeTheme={setActiveTheme}
+            onChangeDesignerMode={setDesignerMode}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onSaveCheckpoint={() => createCheckpoint('Manuel geliştirici kontrol noktası')}
@@ -1365,6 +1415,14 @@ export default function App() {
             onOpenFolder={() => handleOpenDiskProject()}
             onOpenWelcomeWorkloads={() => setScreen('welcome')}
             onOpenSettings={() => setSettingsOpen(true)}
+            onOpenCommandPalette={(mode) => {
+              setPaletteMode(mode);
+              setPaletteOpen(true);
+            }}
+            onSelectBottomTab={(tab) =>
+              setRequestedBottomTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }))
+            }
+            onClearNodeSelection={() => setSelectedNodeId(null)}
           />
 
           {/* Main Resizable Split Workspace: Left (Project Architecture & Code) | Sash | Right (Visual Designer + Toolbox/Properties) */}
@@ -1534,9 +1592,126 @@ export default function App() {
             height={panelLayout.bottomPanelHeight}
             leftPercent={panelLayout.bottomLeftPercent}
             onResizeLeftPercent={(nextPct) => updateLayout({ bottomLeftPercent: nextPct })}
+            requestedLeftTab={requestedBottomTab}
           />
         </div>
       )}
+
+      <CommandPaletteModal
+        isOpen={paletteOpen}
+        initialMode={paletteMode}
+        files={project.files}
+        onSelectFile={handleSelectFile}
+        onClose={() => setPaletteOpen(false)}
+        commands={
+          [
+            {
+              id: 'new-project',
+              category: 'Dosya',
+              label: 'Yeni Proje Oluştur',
+              shortcut: 'Ctrl+Shift+N',
+              action: () => setWizardOpen(true),
+            },
+            {
+              id: 'open-folder',
+              category: 'Dosya',
+              label: 'Diskten Klasör Aç',
+              shortcut: 'Ctrl+O',
+              action: () => void handleOpenDiskProject(),
+            },
+            {
+              id: 'save-cp',
+              category: 'Git',
+              label: 'Kaydet ve Checkpoint Oluştur',
+              shortcut: 'Ctrl+S',
+              action: () => createCheckpoint('Komut paleti kontrol noktası'),
+            },
+            {
+              id: 'build',
+              category: 'Çalıştır',
+              label: 'Projeyi Derle',
+              shortcut: 'Ctrl+Shift+B',
+              action: handleBuildProject,
+            },
+            {
+              id: 'run',
+              category: 'Çalıştır',
+              label: 'Canlı Ön İzleme / Çalıştır',
+              shortcut: 'F5',
+              action: handleRunProject,
+            },
+            {
+              id: 'tab-terminal',
+              category: 'Görünüm',
+              label: 'Terminal Panelini Aç',
+              action: () =>
+                setRequestedBottomTab((p) => ({ tab: 'terminal', seq: (p?.seq ?? 0) + 1 })),
+            },
+            {
+              id: 'tab-tools',
+              category: 'Görünüm',
+              label: 'Araç Zinciri, GDB Hata Ayıklama ve Eklentiler',
+              action: () =>
+                setRequestedBottomTab((p) => ({ tab: 'tools', seq: (p?.seq ?? 0) + 1 })),
+            },
+            {
+              id: 'mode-design',
+              category: 'Tasarımcı',
+              label: 'Tasarım Moduna Geç',
+              action: () => setDesignerMode('design'),
+            },
+            {
+              id: 'mode-blueprint',
+              category: 'Tasarımcı',
+              label: 'Blueprint Moduna Geç',
+              action: () => setDesignerMode('blueprint'),
+            },
+            {
+              id: 'mode-live',
+              category: 'Tasarımcı',
+              label: 'Canlı Ön İzleme Moduna Geç',
+              action: () => setDesignerMode('live'),
+            },
+            {
+              id: 'theme-blaze',
+              category: 'Tema',
+              label: 'Blaze Dark',
+              action: () => setActiveTheme('blaze-dark'),
+            },
+            {
+              id: 'theme-vscode',
+              category: 'Tema',
+              label: 'VS Code Dark+',
+              action: () => setActiveTheme('vscode-dark'),
+            },
+            {
+              id: 'theme-darcula',
+              category: 'Tema',
+              label: 'Android Darcula',
+              action: () => setActiveTheme('android-darcula'),
+            },
+            {
+              id: 'theme-obsidian',
+              category: 'Tema',
+              label: 'Midnight Obsidian',
+              action: () => setActiveTheme('midnight-obsidian'),
+            },
+            {
+              id: 'settings',
+              category: 'Tercihler',
+              label: 'IDE Ayarlarını Aç',
+              shortcut: 'Ctrl+,',
+              action: () => setSettingsOpen(true),
+            },
+            {
+              id: 'welcome',
+              category: 'Yardım',
+              label: 'Hoş Geldiniz & Diller/SDK Ekranı',
+              action: () => setScreen('welcome'),
+            },
+          ] as PaletteCommand[]
+        }
+      />
 
       <ProjectWizardModal
         isOpen={wizardOpen}

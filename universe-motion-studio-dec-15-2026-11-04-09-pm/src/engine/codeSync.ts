@@ -266,8 +266,47 @@ export function generateProjectFiles(
     for (const cLine of safeCustom.split('\n')) pushLine(cLine);
     pushLine(CUSTOM_BLOCK_END);
     pushLine('}');
+  } else if (template.framework === 'html-css-ts') {
+    pushLine('<!DOCTYPE html>');
+    pushLine('<html lang="tr">');
+    pushLine('<head>');
+    pushLine('  <meta charset="UTF-8" />');
+    pushLine('  <meta name="viewport" content="width=device-width, initial-scale=1.0" />');
+    pushLine(`  <title>${projectName}</title>`);
+    pushLine('  <link rel="stylesheet" href="../styles/solar-theme.css" />');
+    pushLine('</head>');
+    pushLine(`<body style="margin:0;background:${doc.canvasBackground};color:#E2E4E8;font-family:sans-serif;">`);
+    pushLine(`  <main id="app" style="position:relative;width:${doc.canvasWidth}px;min-height:${doc.canvasHeight}px;">`);
+    for (const node of doc.nodes) {
+      pushLine(
+        `    <!-- @node id="${node.id}" type="${node.type}" x=${node.x} y=${node.y} w=${node.width} h=${node.height} bg="${node.properties.background}" radius=${node.properties.borderRadius} -->`
+      );
+      const declLine = pushLine(
+        node.type === 'Button'
+          ? `    <button id="${node.id}" style="position:absolute;left:${node.x}px;top:${node.y}px;width:${node.width}px;height:${node.height}px;background:${node.properties.background};color:${node.properties.textColor};border-radius:${node.properties.borderRadius}px;">${node.text}</button>`
+          : node.type === 'Heading'
+            ? `    <h1 id="${node.id}" style="position:absolute;left:${node.x}px;top:${node.y}px;width:${node.width}px;color:${node.properties.textColor};font-size:${node.properties.fontSize}px;">${node.text}</h1>`
+            : `    <div id="${node.id}" style="position:absolute;left:${node.x}px;top:${node.y}px;width:${node.width}px;height:${node.height}px;background:${node.properties.background};color:${node.properties.textColor};border-radius:${node.properties.borderRadius}px;">${node.text}</div>`
+      );
+      mappings[node.id] = {
+        nodeId: node.id,
+        filePath: entryPath,
+        declarationLine: declLine,
+        handlerLine: declLine,
+      };
+    }
+    pushLine('  </main>');
+    if (safeCustom.trim().length > 0) {
+      pushLine('  <script>');
+      pushLine(`    ${CUSTOM_BLOCK_START}`);
+      for (const cLine of safeCustom.split('\n')) pushLine(`    ${cLine}`);
+      pushLine(`    ${CUSTOM_BLOCK_END}`);
+      pushLine('  </script>');
+    }
+    pushLine('</body>');
+    pushLine('</html>');
   } else {
-    // React TSX / HTML-CSS-TS / Vue / Flutter / Android XML unified high-clarity component code
+    // React TSX / Vue / Flutter / Android XML unified high-clarity component code
     pushLine("import React, { useState } from 'react';");
     pushLine('');
     pushLine(CUSTOM_BLOCK_START);
@@ -756,18 +795,21 @@ export function createInitialProject(
   template: ProjectTemplate,
   name = 'BlazeAuthPortal',
   location = '~/Projects/BlazeAuthPortal',
-  packageId?: string
+  packageId?: string,
+  options?: { blank?: boolean }
 ): ActiveProject {
   const pkg = packageId || template.defaultPackageId;
+  const isBlank = Boolean(options?.blank);
   const document: VisualDocument = {
     canvasTitle: `${name} — Görsel Pencere`,
     canvasWidth: template.stage === 'stage3-mobile' ? 360 : 408,
     canvasHeight: template.stage === 'stage3-mobile' ? 640 : 396,
     canvasBackground: '#14161B',
-    nodes: createDefaultNodes(),
+    nodes: isBlank ? [] : createDefaultNodes(),
   };
-  const customUserCode =
-    '// Özel doğrulama veya BlazeOS servis çağrılarınız burada güvenle saklanır.\n// Görsel tasarımcı senkronizasyonu bu alanı korur.';
+  const customUserCode = isBlank
+    ? ''
+    : '// Özel doğrulama veya BlazeOS servis çağrılarınız burada güvenle saklanır.\n// Görsel tasarımcı senkronizasyonu bu alanı korur.';
   const { files, lineMappings } = generateProjectFiles(name, pkg, template, document, customUserCode);
 
   return {

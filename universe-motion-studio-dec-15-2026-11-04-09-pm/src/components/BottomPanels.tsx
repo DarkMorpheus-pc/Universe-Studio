@@ -43,6 +43,7 @@ interface BottomPanelsProps {
   height: number;
   leftPercent: number;
   onResizeLeftPercent: (nextPercent: number) => void;
+  requestedLeftTab?: { tab: 'output' | 'terminal' | 'lsp' | 'tools'; seq: number } | null;
 }
 
 const PERMISSION_LABELS: Record<AiPermissionLevel, string> = {
@@ -75,8 +76,15 @@ export const BottomPanels: React.FC<BottomPanelsProps> = ({
   height,
   leftPercent,
   onResizeLeftPercent,
+  requestedLeftTab,
 }) => {
   const [leftTab, setLeftTab] = useState<'output' | 'terminal' | 'lsp' | 'tools'>('output');
+
+  React.useEffect(() => {
+    if (requestedLeftTab) {
+      setLeftTab(requestedLeftTab.tab);
+    }
+  }, [requestedLeftTab]);
   const [promptInput, setPromptInput] = useState('');
   const [showDiffModal, setShowDiffModal] = useState(false);
   const [resizingSplit, setResizingSplit] = useState(false);

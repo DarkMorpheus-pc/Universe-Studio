@@ -78,3 +78,14 @@
 .ide-sash-h[data-active="true"] {
   background-color: #3b6ea5;
 }
+
+/* Curated IDE Themes (VS Code Dark+, Android Darcula, Midnight Obsidian) */
+:root[data-ide-theme="vscode-dark"] body {
+  filter: contrast(1.03);
+}
+:root[data-ide-theme="android-darcula"] body {
+  filter: sepia(0.06) hue-rotate(-6deg) contrast(1.02);
+}
+:root[data-ide-theme="midnight-obsidian"] body {
+  filter: brightness(0.92) contrast(1.12);
+}

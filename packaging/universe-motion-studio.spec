@@ -1,6 +1,6 @@
 Name:           universe-motion-studio
 Version:        0.1.0
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Universe Motion Studio (Blaze Studio) — BlazeOS Yerel IDE
 
 License:        MIT
