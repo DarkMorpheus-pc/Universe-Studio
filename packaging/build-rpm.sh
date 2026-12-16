@@ -15,8 +15,8 @@ fi
 echo "[1/3] Building frontend production bundle..."
 npm --prefix "$FRONTEND_DIR" run build
 
-echo "[2/3] Building Rust release binary (universe-studio-tauri)..."
-cargo build --release -p universe-studio-tauri --manifest-path "$REPO_ROOT/Cargo.toml"
+echo "[2/3] Building Rust release binary (universe-studio-tauri with embedded frontend)..."
+cargo build --release -p universe-studio-tauri --features custom-protocol --manifest-path "$REPO_ROOT/Cargo.toml"
 
 echo "[3/3] Assembling .rpm package with rpmbuild..."
 rm -rf "$RPM_TOPDIR"
