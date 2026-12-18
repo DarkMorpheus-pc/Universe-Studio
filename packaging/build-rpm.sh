@@ -18,7 +18,7 @@ npm --prefix "$FRONTEND_DIR" run build
 echo "[2/3] Building Rust release binary (universe-studio-tauri with embedded frontend)..."
 RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/build --remap-path-prefix=${HOME}/.cargo=/cargo" \
   cargo build --release -p universe-studio-tauri --features custom-protocol --manifest-path "$REPO_ROOT/Cargo.toml"
-strip -s "$REPO_ROOT/target/release/universe-studio-tauri" || true
+strip -s "$REPO_ROOT/target/release/universe-studio-tauri"
 
 echo "[3/3] Assembling .rpm package with rpmbuild..."
 rm -rf "$RPM_TOPDIR"

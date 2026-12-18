@@ -162,4 +162,27 @@ mod tests {
         assert!(qml_html.contains("Qt 6 · Quick Controls"));
         assert!(qml_html.contains("data-node-id=\"gtk_btn\""));
     }
+
+    #[test]
+    fn preview_inline_scripts_are_identical_and_match_tauri_csp_sha256() {
+        const EXPECTED_SCRIPT: &str = "document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('[data-node-id][data-evt=\"click\"]'):null;if(el)window.parent.postMessage({type:'blaze-preview-event',nodeId:el.dataset.nodeId,eventName:'click',value:null},'*');});document.addEventListener('input',function(e){var el=e.target&&e.target.closest?e.target.closest('[data-node-id][data-evt=\"change\"]'):null;if(el)window.parent.postMessage({type:'blaze-preview-event',nodeId:el.dataset.nodeId,eventName:'change',value:e.target.value||null},'*');});document.addEventListener('change',function(e){var el=e.target&&e.target.closest?e.target.closest('[data-node-id][data-evt=\"change\"]'):null;if(el){var v=e.target.type==='checkbox'?String(e.target.checked):(e.target.value||null);window.parent.postMessage({type:'blaze-preview-event',nodeId:el.dataset.nodeId,eventName:'change',value:v},'*');}});";
+        let doc = sample_doc();
+        let web_html = crate::sync::render_web_dom_preview_html(&doc);
+        let native_html = render_framework_preview_html(&doc, PreviewFramework::RustGtk4);
+        let extract = |html: &str| -> String {
+            let start = html.find("<script>").expect("missing <script>") + "<script>".len();
+            let end = html[start..].find("</script>").expect("missing </script>") + start;
+            html[start..end].to_string()
+        };
+        let web_js = extract(&web_html);
+        let native_js = extract(&native_html);
+        assert_eq!(web_js, EXPECTED_SCRIPT, "sync.rs preview script changed; update CSP SHA-256");
+        assert_eq!(native_js, EXPECTED_SCRIPT, "native_designers.rs preview script changed; update CSP SHA-256");
+        let conf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/tauri.conf.json");
+        let conf = std::fs::read_to_string(&conf_path).expect("read tauri.conf.json");
+        assert!(
+            conf.contains("'sha256-utNTgMug1USbbk0KFPtrn96tyroo7nsxgt3vJP+QoWY='"),
+            "tauri.conf.json missing pinned preview script SHA-256 CSP hash"
+        );
+    }
 }
