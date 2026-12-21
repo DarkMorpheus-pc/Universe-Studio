@@ -1,6 +1,6 @@
 Name:           universe-motion-studio
 Version:        0.1.0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Universe Motion Studio (Blaze Studio) — BlazeOS Yerel IDE
 
 License:        MIT
@@ -36,6 +36,10 @@ install -Dm0644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/co
 %{_datadir}/icons/hicolor/512x512/apps/com.blazeos.universemotionstudio.png
 
 %changelog
+* Mon Dec 21 2026 Universe Motion Studio Contributors - 0.1.0-7
+- Add full-pane live browser preview with overlay buffers, device modes, inspect-to-line, console drawer, freeform save guard, and Monaco Dosyalarda sec asset picker
+- Remap C compiler file/macro prefixes (CFLAGS) alongside RUSTFLAGS for zero host build path leakage
+
 * Fri Dec 18 2026 Universe Motion Studio Contributors - 0.1.0-6
 - Enforce strict Tauri WebView CSP with SHA-256 preview script pinning, strip release binary, and remap build paths
 

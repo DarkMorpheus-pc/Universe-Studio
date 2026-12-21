@@ -1316,6 +1316,327 @@ pub async fn studio_launch_web_preview(
 }
 
 #[tauri::command]
+pub async fn studio_sync_preview_buffers(
+    state: State<'_, StudioAppState>,
+    web_server: State<'_, LocalWebPreviewServer>,
+    workspace_root: String,
+    files: std::collections::HashMap<String, String>,
+) -> StudioResult<()> {
+    let root = ensure_active_workspace(&state, &workspace_root)?;
+    web_server.sync_buffers(&root, files).await
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedAssetResult {
+    pub relative_path: String,
+    pub workspace_rel_path: String,
+    pub copied_into_project: bool,
+    pub file_name: String,
+}
+
+fn transliterate_slug_char(ch: char) -> Option<char> {
+    match ch {
+        'ş' | 'Ş' => Some('s'),
+        'ı' | 'İ' | 'I' => Some('i'),
+        'ğ' | 'Ğ' => Some('g'),
+        'ü' | 'Ü' => Some('u'),
+        'ö' | 'Ö' => Some('o'),
+        'ç' | 'Ç' => Some('c'),
+        c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+        '_' => Some('_'),
+        '-' => Some('-'),
+        _ => None,
+    }
+}
+
+pub(crate) fn sanitize_asset_filename(raw_name: &str) -> String {
+    let p = Path::new(raw_name);
+    let raw_stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("asset");
+    let raw_ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+
+    let mut slug = String::with_capacity(raw_stem.len());
+    let mut prev_dash = false;
+    for ch in raw_stem.chars() {
+        if let Some(mapped) = transliterate_slug_char(ch) {
+            if mapped == '-' {
+                if !prev_dash && !slug.is_empty() {
+                    slug.push('-');
+                    prev_dash = true;
+                }
+            } else {
+                slug.push(mapped);
+                prev_dash = false;
+            }
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let stem = slug.trim_matches('-');
+    let stem = if stem.is_empty() { "asset" } else { stem };
+
+    let ext: String = raw_ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if ext.is_empty() {
+        stem.to_string()
+    } else {
+        format!("{stem}.{ext}")
+    }
+}
+
+fn compute_posix_rel_path(from_file_rel: &str, to_rel: &str) -> String {
+    let from_norm = from_file_rel.replace('\\', "/");
+    let mut from_parts: Vec<&str> = from_norm
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if !from_parts.is_empty() {
+        from_parts.pop();
+    }
+    let to_norm = to_rel.replace('\\', "/");
+    let to_parts: Vec<&str> = to_norm
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+
+    let mut common = 0usize;
+    while common < from_parts.len()
+        && common < to_parts.len()
+        && from_parts[common] == to_parts[common]
+    {
+        common += 1;
+    }
+
+    let mut result = Vec::new();
+    for _ in common..from_parts.len() {
+        result.push("..");
+    }
+    for seg in &to_parts[common..] {
+        result.push(*seg);
+    }
+    if result.is_empty() {
+        to_norm
+    } else {
+        result.join("/")
+    }
+}
+
+fn target_asset_subdir_for_ext(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico" => {
+            "assets/images"
+        }
+        "mp4" | "webm" | "mp3" | "wav" | "ogg" | "m4a" => "assets/media",
+        _ => "assets",
+    }
+}
+
+pub(crate) fn import_or_resolve_picked_asset(
+    workspace_root: &Path,
+    active_file_rel_path: &str,
+    picked_path: &Path,
+) -> StudioResult<PickedAssetResult> {
+    let path_str = picked_path.display().to_string();
+    let meta = std::fs::symlink_metadata(picked_path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(StudioError::InvalidPath {
+            path: path_str,
+            reason: "Sembolik bağ veya özel dosyalar varlık olarak eklenemez.".into(),
+        });
+    }
+    if meta.len() > 25 * 1024 * 1024 {
+        return Err(StudioError::InvalidPath {
+            path: path_str,
+            reason: "Varlık dosyası 25 MB sınırını aşıyor.".into(),
+        });
+    }
+    let canon = validate_external_dialog_path(picked_path, true)?;
+    if crate::web_preview::has_blocked_web_segment(&canon) {
+        return Err(StudioError::InvalidPath {
+            path: path_str,
+            reason: "Hassas dizindeki dosya varlık olarak eklenemez.".into(),
+        });
+    }
+
+    let canon_ws = std::fs::canonicalize(workspace_root)?;
+    if let Ok(rel_inside) = canon.strip_prefix(&canon_ws) {
+        let workspace_rel_path = rel_inside.to_string_lossy().replace('\\', "/");
+        let file_name = canon
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "asset".into());
+        let relative_path = compute_posix_rel_path(active_file_rel_path, &workspace_rel_path);
+        return Ok(PickedAssetResult {
+            relative_path,
+            workspace_rel_path,
+            copied_into_project: false,
+            file_name,
+        });
+    }
+
+    let raw_name = canon
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "asset".into());
+    let sanitized = sanitize_asset_filename(&raw_name);
+    let ext = Path::new(&sanitized)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_string();
+    let stem = Path::new(&sanitized)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("asset")
+        .to_string();
+
+    let subdir = target_asset_subdir_for_ext(&ext);
+    // Reject any pre-existing symlink along the target asset path components
+    let mut walk = canon_ws.clone();
+    for seg in subdir.split('/') {
+        walk = walk.join(seg);
+        if let Ok(m) = std::fs::symlink_metadata(&walk) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err(StudioError::InvalidPath {
+                    path: walk.display().to_string(),
+                    reason: "Hedef varlık dizini sembolik bağ olamaz.".into(),
+                });
+            }
+        }
+    }
+    let dest_dir = canon_ws.join(subdir);
+    std::fs::create_dir_all(&dest_dir)?;
+    let canon_dest_dir = std::fs::canonicalize(&dest_dir)?;
+    if !canon_dest_dir.starts_with(&canon_ws) {
+        return Err(StudioError::InvalidPath {
+            path: dest_dir.display().to_string(),
+            reason: "Hedef varlık dizini çalışma alanı dışına çıkıyor.".into(),
+        });
+    }
+
+    let mut candidate_name = sanitized;
+    let mut counter: usize = 2;
+    while std::fs::symlink_metadata(canon_dest_dir.join(&candidate_name)).is_ok() {
+        candidate_name = if ext.is_empty() {
+            format!("{stem}-{counter}")
+        } else {
+            format!("{stem}-{counter}.{ext}")
+        };
+        counter += 1;
+    }
+
+    let dest_path = canon_dest_dir.join(&candidate_name);
+    let max_asset_bytes: u64 = 25 * 1024 * 1024;
+    let bytes = {
+        use std::io::Read;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let f = opts.open(&canon)?;
+        let mut buf = Vec::with_capacity(meta.len().min(max_asset_bytes) as usize);
+        f.take(max_asset_bytes + 1).read_to_end(&mut buf)?;
+        if buf.len() as u64 > max_asset_bytes {
+            return Err(StudioError::InvalidPath {
+                path: path_str,
+                reason: "Varlık dosyası 25 MB sınırını aşıyor.".into(),
+            });
+        }
+        buf
+    };
+    {
+        use std::io::Write;
+        let mut wopts = std::fs::OpenOptions::new();
+        wopts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            wopts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut out_file = wopts.open(&dest_path)?;
+        out_file.write_all(&bytes)?;
+        out_file.flush()?;
+    }
+
+    let workspace_rel_path = format!("{subdir}/{candidate_name}");
+    let relative_path = compute_posix_rel_path(active_file_rel_path, &workspace_rel_path);
+
+    Ok(PickedAssetResult {
+        relative_path,
+        workspace_rel_path,
+        copied_into_project: true,
+        file_name: candidate_name,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_pick_and_import_asset(
+    app: AppHandle,
+    state: State<'_, StudioAppState>,
+    workspace_root: String,
+    active_file_rel_path: String,
+    asset_kind: String,
+) -> StudioResult<Option<PickedAssetResult>> {
+    let root = ensure_active_workspace(&state, &workspace_root)?;
+    let kind = asset_kind.to_ascii_lowercase();
+    let picked = tokio::task::spawn_blocking(move || {
+        let mut builder = app.dialog().file().set_title("Dosyalarda Seç");
+        match kind.as_str() {
+            "image" => {
+                builder = builder
+                    .add_filter(
+                        "Görseller",
+                        &["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "ico"],
+                    )
+                    .add_filter("Tüm Dosyalar", &["*"]);
+            }
+            "media" => {
+                builder = builder
+                    .add_filter(
+                        "Medya ve Görseller",
+                        &[
+                            "mp4", "webm", "mp3", "wav", "ogg", "png", "jpg", "jpeg", "gif",
+                            "webp", "svg",
+                        ],
+                    )
+                    .add_filter("Tüm Dosyalar", &["*"]);
+            }
+            _ => {
+                builder = builder.add_filter("Tüm Dosyalar", &["*"]);
+            }
+        }
+        builder.blocking_pick_file()
+    })
+    .await
+    .map_err(|e| StudioError::Process(format!("Varlık seçme penceresi hatası: {e}")))?;
+
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(fp.to_string());
+    let imported = tokio::task::spawn_blocking(move || {
+        import_or_resolve_picked_asset(&root, &active_file_rel_path, &path)
+    })
+    .await
+    .map_err(|e| StudioError::Process(format!("Varlık aktarım hatası: {e}")))??;
+
+    Ok(Some(imported))
+}
+
+#[tauri::command]
 pub fn fs_search_in_files(
     state: State<'_, StudioAppState>,
     root_path: String,
@@ -1365,4 +1686,134 @@ pub fn plugins_uninstall_global(
     plugin_id: String,
 ) -> StudioResult<bool> {
     uninstall_global_plugin(&state.paths, &plugin_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_asset_filename_normalizes_turkish_and_spaces() {
+        assert_eq!(
+            sanitize_asset_filename("Yapıştırılan resim.png"),
+            "yapistirilan-resim.png"
+        );
+        assert_eq!(
+            sanitize_asset_filename("Şehir & Güneş (1).JPG"),
+            "sehir-gunes-1.jpg"
+        );
+        assert_eq!(
+            sanitize_asset_filename("İSTANBUL_ÖĞLE_ÇAYI.webp"),
+            "istanbul_ogle_cayi.webp"
+        );
+    }
+
+    #[test]
+    fn import_asset_copies_external_by_extension_and_deduplicates() {
+        let ws = tempfile::tempdir().expect("ws");
+        let ext = tempfile::tempdir().expect("ext");
+        std::fs::create_dir_all(ws.path().join("src")).expect("mkdir src");
+        std::fs::write(ws.path().join("src/index.html"), "<html></html>").expect("write html");
+
+        let img1 = ext.path().join("Yapıştırılan resim.png");
+        std::fs::write(&img1, b"png-1").expect("write img1");
+        let r1 = import_or_resolve_picked_asset(ws.path(), "src/index.html", &img1)
+            .expect("import img1");
+        assert!(r1.copied_into_project);
+        assert_eq!(r1.workspace_rel_path, "assets/images/yapistirilan-resim.png");
+        assert_eq!(r1.relative_path, "../assets/images/yapistirilan-resim.png");
+        assert!(ws.path().join(&r1.workspace_rel_path).is_file());
+
+        // Second import with same filename must deduplicate with -2
+        let r2 = import_or_resolve_picked_asset(ws.path(), "src/index.html", &img1)
+            .expect("import img2");
+        assert!(r2.copied_into_project);
+        assert_eq!(r2.workspace_rel_path, "assets/images/yapistirilan-resim-2.png");
+        assert_eq!(r2.relative_path, "../assets/images/yapistirilan-resim-2.png");
+
+        // External video routes to assets/media/
+        let vid = ext.path().join("tanitim video.mp4");
+        std::fs::write(&vid, b"mp4-data").expect("write vid");
+        let rv = import_or_resolve_picked_asset(ws.path(), "src/index.html", &vid)
+            .expect("import vid");
+        assert!(rv.copied_into_project);
+        assert_eq!(rv.workspace_rel_path, "assets/media/tanitim-video.mp4");
+        assert_eq!(rv.relative_path, "../assets/media/tanitim-video.mp4");
+
+        // External non-image/non-media routes to assets/
+        let doc = ext.path().join("brosur.pdf");
+        std::fs::write(&doc, b"pdf-data").expect("write pdf");
+        let rd = import_or_resolve_picked_asset(ws.path(), "src/index.html", &doc)
+            .expect("import doc");
+        assert!(rd.copied_into_project);
+        assert_eq!(rd.workspace_rel_path, "assets/brosur.pdf");
+        assert_eq!(rd.relative_path, "../assets/brosur.pdf");
+    }
+
+    #[test]
+    fn import_asset_inside_workspace_does_not_duplicate() {
+        let ws = tempfile::tempdir().expect("ws");
+        std::fs::create_dir_all(ws.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(ws.path().join("assets")).expect("mkdir assets");
+        let hero = ws.path().join("assets/hero.png");
+        std::fs::write(&hero, b"hero-png").expect("write hero");
+
+        let res = import_or_resolve_picked_asset(ws.path(), "src/index.html", &hero)
+            .expect("resolve ws asset");
+        assert!(!res.copied_into_project);
+        assert_eq!(res.workspace_rel_path, "assets/hero.png");
+        assert_eq!(res.relative_path, "../assets/hero.png");
+    }
+
+    #[test]
+    fn import_asset_rejects_symlinks_and_secret_paths() {
+        let ws = tempfile::tempdir().expect("ws");
+        let ext = tempfile::tempdir().expect("ext");
+        let ssh_dir = ext.path().join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).expect("mkdir .ssh");
+        let key_file = ssh_dir.join("id_rsa");
+        std::fs::write(&key_file, b"secret").expect("write key");
+        assert!(import_or_resolve_picked_asset(ws.path(), "src/index.html", &key_file).is_err());
+
+        let real_img = ext.path().join("real.png");
+        std::fs::write(&real_img, b"png").expect("write real");
+        #[cfg(unix)]
+        {
+            let link_img = ext.path().join("link.png");
+            std::os::unix::fs::symlink(&real_img, &link_img).expect("symlink");
+            assert!(
+                import_or_resolve_picked_asset(ws.path(), "src/index.html", &link_img).is_err()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_asset_blocks_symlinked_dest_dir_and_dangling_symlink_collision() {
+        // 1. Symlinked assets/images pointing outside workspace must be rejected
+        let ws1 = tempfile::tempdir().expect("ws1");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(ws1.path().join("assets")).expect("mkdir assets");
+        std::os::unix::fs::symlink(outside.path(), ws1.path().join("assets/images"))
+            .expect("symlink dest dir");
+        let ext = tempfile::tempdir().expect("ext");
+        let src_img = ext.path().join("photo.png");
+        std::fs::write(&src_img, b"png-bytes").expect("write src");
+        assert!(
+            import_or_resolve_picked_asset(ws1.path(), "src/index.html", &src_img).is_err(),
+            "symlinked assets/images dir must be rejected"
+        );
+
+        // 2. Dangling symlink at candidate destination must NOT be followed; must skip to -2
+        let ws2 = tempfile::tempdir().expect("ws2");
+        let img_dir = ws2.path().join("assets/images");
+        std::fs::create_dir_all(&img_dir).expect("mkdir images");
+        let outside_target = outside.path().join("pwned.png");
+        std::os::unix::fs::symlink(&outside_target, img_dir.join("photo.png"))
+            .expect("dangling symlink");
+        let res = import_or_resolve_picked_asset(ws2.path(), "src/index.html", &src_img)
+            .expect("must skip dangling symlink to -2");
+        assert_eq!(res.workspace_rel_path, "assets/images/photo-2.png");
+        assert!(!outside_target.exists(), "dangling symlink target must never be created");
+    }
 }

@@ -4277,6 +4277,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
  "tokio",
  "tracing",
  "universe-blazeai",
@@ -4289,6 +4290,7 @@ dependencies = [
  "universe-plugins",
  "universe-pty",
  "universe-toolchain",
+ "uuid",
 ]
 
 [[package]]
