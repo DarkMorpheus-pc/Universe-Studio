@@ -1,25 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { isTauriRuntime, studioApi } from '../engine/tauriBridge';
+import { isFreeformHtmlDocument, isHtmlFilePath } from '../engine/livePreviewHelpers';
 import {
   ArrowDownAZ,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Code2,
+  Crosshair,
+  ExternalLink,
   Grid,
   Heading1,
   Laptop,
   List,
   ListTree,
+  Monitor,
   MousePointer,
   Play,
   Plus,
   RectangleHorizontal,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Smartphone,
   Square,
   Table2,
+  Tablet,
+  Terminal,
   TextCursorInput,
   Trash2,
   Type,
@@ -39,6 +47,11 @@ interface RightDesignerPaneProps {
   onTriggerLiveEvent: (node: VisualNode, eventType: 'click' | 'change', detail?: string) => void;
   designerMode: 'design' | 'blueprint' | 'live';
   onChangeDesignerMode: (mode: 'design' | 'blueprint' | 'live') => void;
+  activeFilePath?: string;
+  liveDraftBuffers?: Record<string, string>;
+  previewSyncRevision?: number;
+  onJumpToSourceLine?: (filePath: string, line: number) => void;
+  onLaunchExternalPreview?: (entryRelPath: string) => void;
   rightDockWidth: number;
   onResizeRightDock: (nextWidth: number) => void;
   toolboxHeightPercent: number;
@@ -158,6 +171,11 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
   onTriggerLiveEvent,
   designerMode,
   onChangeDesignerMode,
+  activeFilePath,
+  liveDraftBuffers,
+  previewSyncRevision = 0,
+  onJumpToSourceLine,
+  onLaunchExternalPreview,
   rightDockWidth,
   onResizeRightDock,
   toolboxHeightPercent,
@@ -179,8 +197,160 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
   const [liveDomHtml, setLiveDomHtml] = useState<string | null>(null);
   const liveIframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  // Real-Browser Loopback Live Preview State
+  type PreviewDevicePreset = 'free' | 'desktop' | 'tablet' | 'mobile';
+  interface PreviewConsoleEntry {
+    id: number;
+    time: string;
+    level: 'log' | 'warn' | 'error';
+    message: string;
+    line: number | null;
+  }
+
+  const [devicePreset, setDevicePreset] = useState<PreviewDevicePreset>('free');
+  const [inspectMode, setInspectMode] = useState<boolean>(false);
+  const [manualReloadTick, setManualReloadTick] = useState<number>(0);
+  const [consoleOpen, setConsoleOpen] = useState<boolean>(false);
+  const [previewConsoleEntries, setPreviewConsoleEntries] = useState<PreviewConsoleEntry[]>([]);
+  const consoleSeqRef = useRef<number>(1);
+  const [loopbackInfo, setLoopbackInfo] = useState<{
+    url: string;
+    origin: string;
+    previewToken: string;
+  } | null>(null);
+
+  const activeHtmlFile = useMemo(() => {
+    if (activeFilePath && isHtmlFilePath(activeFilePath)) {
+      const exact = project.files.find((f) => f.path === activeFilePath);
+      if (exact) return exact;
+    }
+    return project.files.find((f) => isHtmlFilePath(f.path)) || null;
+  }, [activeFilePath, project.files]);
+
+  const activeHtmlContent = activeHtmlFile
+    ? liveDraftBuffers?.[activeHtmlFile.path] ?? activeHtmlFile.content
+    : '';
+
+  const isFreeformHtml = Boolean(
+    activeHtmlFile &&
+      isFreeformHtmlDocument(activeHtmlFile.path, activeHtmlContent, project.document.nodes.length)
+  );
+
+  const useRealBrowserPreview =
+    designerMode === 'live' && Boolean(activeHtmlFile) && isFreeformHtml;
+
+  // Launch / refresh loopback preview server for freeform HTML projects on disk
   useEffect(() => {
-    if (designerMode !== 'live' || !isTauriRuntime()) {
+    if (!useRealBrowserPreview || !isTauriRuntime() || !project.diskRootPath || !activeHtmlFile) {
+      setLoopbackInfo(null);
+      return;
+    }
+    let cancelled = false;
+    const root = project.diskRootPath;
+    const entryPath = activeHtmlFile.path;
+
+    const webBuffers: Record<string, string> = {};
+    for (const f of project.files) {
+      const lower = f.path.toLowerCase();
+      if (
+        lower.endsWith('.html') ||
+        lower.endsWith('.htm') ||
+        lower.endsWith('.css') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.mjs')
+      ) {
+        webBuffers[f.path] = liveDraftBuffers?.[f.path] ?? f.content;
+      }
+    }
+
+    void studioApi
+      .studioSyncPreviewBuffers(root, webBuffers)
+      .catch(() => {})
+      .then(() => studioApi.launchWebPreview(root, entryPath, false))
+      .then((res) => {
+        if (cancelled) return;
+        let origin = `http://127.0.0.1:${res.port}`;
+        try {
+          origin = new URL(res.url).origin;
+        } catch {
+          // keep loopback origin fallback
+        }
+        setLoopbackInfo({
+          url: res.url,
+          origin,
+          previewToken: res.previewToken,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setLoopbackInfo(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [useRealBrowserPreview, project.diskRootPath, activeHtmlFile?.path]);
+
+  // Clear preview console when switching target HTML file
+  useEffect(() => {
+    setPreviewConsoleEntries([]);
+  }, [project.diskRootPath, activeHtmlFile?.path]);
+
+  // Sync Inspect Element toggle state into the preview iframe
+  const postInspectModeToIframe = (enabled: boolean) => {
+    if (!loopbackInfo || !liveIframeRef.current?.contentWindow) return;
+    try {
+      liveIframeRef.current.contentWindow.postMessage(
+        {
+          type: 'blaze-inspect-mode',
+          token: loopbackInfo.previewToken,
+          enabled,
+        },
+        loopbackInfo.origin
+      );
+    } catch {
+      // ignore cross-origin transient state during reload
+    }
+  };
+
+  useEffect(() => {
+    if (!useRealBrowserPreview || !loopbackInfo) return;
+    postInspectModeToIframe(inspectMode);
+  }, [inspectMode, useRealBrowserPreview, loopbackInfo]);
+
+  // Listen for validated postMessage events from Real-Browser Preview bridge (console + inspect-select)
+  useEffect(() => {
+    if (!useRealBrowserPreview || !loopbackInfo || !activeHtmlFile) return;
+    const onBridgeMsg = (e: MessageEvent) => {
+      if (e.origin !== loopbackInfo.origin) return;
+      if (!liveIframeRef.current || e.source !== liveIframeRef.current.contentWindow) return;
+      if (!e.data || typeof e.data !== 'object') return;
+      if (e.data.token !== loopbackInfo.previewToken) return;
+
+      if (e.data.type === 'blaze-live-console') {
+        const lvl =
+          e.data.level === 'error' ? 'error' : e.data.level === 'warn' ? 'warn' : 'log';
+        const message = typeof e.data.message === 'string' ? e.data.message : String(e.data.message ?? '');
+        const line = typeof e.data.line === 'number' && e.data.line > 0 ? e.data.line : null;
+        const now = new Date();
+        const time = now.toTimeString().slice(0, 8);
+        setPreviewConsoleEntries((prev) => [
+          ...prev.slice(-199),
+          { id: consoleSeqRef.current++, time, level: lvl, message, line },
+        ]);
+      } else if (e.data.type === 'blaze-inspect-select') {
+        const line = typeof e.data.line === 'number' ? e.data.line : 0;
+        if (line > 0) {
+          onJumpToSourceLine?.(activeHtmlFile.path, line);
+        }
+      }
+    };
+    window.addEventListener('message', onBridgeMsg);
+    return () => window.removeEventListener('message', onBridgeMsg);
+  }, [useRealBrowserPreview, loopbackInfo, activeHtmlFile?.path, onJumpToSourceLine]);
+
+  // Existing schema-based framework preview (preserved for @node / GTK4 / Qt / WinForms projects)
+  useEffect(() => {
+    if (designerMode !== 'live' || useRealBrowserPreview || !isTauriRuntime()) {
       setLiveDomHtml(null);
       return;
     }
@@ -196,10 +366,10 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [designerMode, project.template.framework, project.document]);
+  }, [designerMode, useRealBrowserPreview, project.template.framework, project.document]);
 
   useEffect(() => {
-    if (designerMode !== 'live') return;
+    if (designerMode !== 'live' || useRealBrowserPreview) return;
     const onMsg = (e: MessageEvent) => {
       if (e.origin !== 'null') return;
       if (liveIframeRef.current && e.source !== liveIframeRef.current.contentWindow) return;
@@ -215,7 +385,25 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [designerMode, project.document.nodes, onTriggerLiveEvent]);
+  }, [designerMode, useRealBrowserPreview, project.document.nodes, onTriggerLiveEvent]);
+
+  const liveBrowserIframeSrc = useMemo(() => {
+    if (!loopbackInfo) return null;
+    const tok = encodeURIComponent(loopbackInfo.previewToken);
+    return `${loopbackInfo.url}?__blaze_preview=1&token=${tok}&rev=${previewSyncRevision}_${manualReloadTick}`;
+  }, [loopbackInfo, previewSyncRevision, manualReloadTick]);
+
+  const previewConsoleErrorCount = useMemo(
+    () => previewConsoleEntries.filter((e) => e.level === 'error').length,
+    [previewConsoleEntries]
+  );
+
+  const deviceFrameDims = useMemo(() => {
+    if (devicePreset === 'desktop') return { w: 1280, h: 800, label: 'Masaüstü · 1280×800' };
+    if (devicePreset === 'tablet') return { w: 768, h: 1024, label: 'Tablet · 768×1024' };
+    if (devicePreset === 'mobile') return { w: 390, h: 844, label: 'Mobil · 390×844' };
+    return null;
+  }, [devicePreset]);
   const [propSortMode, setPropSortMode] = useState<'categorized' | 'alphabetical'>('categorized');
   const [focusedPropInfo, setFocusedPropInfo] = useState<{ title: string; desc: string }>({
     title: 'Text',
@@ -1015,37 +1203,296 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 text-[11px] text-[#8F939B] shrink-0">
-            <span className="hidden 2xl:inline font-mono text-[10.5px] text-[#777B84]">
-              {project.document.canvasWidth}×{project.document.canvasHeight}
-            </span>
-            <select
-              aria-label="Tuval yakınlaştırma oranı"
-              value={zoomPercent}
-              onChange={(e) => setZoomPercent(Number(e.target.value))}
-              className="h-6 px-1.5 text-[10.5px] font-mono bg-[#18191B] border border-[#2F3136] rounded-sm text-[#CCCCCC] focus:outline-none focus:border-[#3B6EA5]"
-            >
-              <option value={75}>%75</option>
-              <option value={90}>%90</option>
-              <option value={100}>%100</option>
-              <option value={125}>%125</option>
-            </select>
-            <button
-              type="button"
-              aria-label="Hizalama ızgarasını aç/kapat"
-              title="Hizalama Izgarası"
-              onClick={() => setShowGrid(!showGrid)}
-              className={`p-1 rounded-sm border transition-colors cursor-pointer shrink-0 ${
-                showGrid
-                  ? 'bg-[#282A2F] border-[#3A3E46] text-[#DCDFE6]'
-                  : 'bg-transparent border-transparent text-[#7E828C] hover:text-[#DCDFE6]'
-              }`}
-            >
-              <Grid className="w-3.5 h-3.5" />
-            </button>
+            {useRealBrowserPreview ? (
+              <>
+                <div className="flex items-center gap-0.5 bg-[#18191B] p-0.5 rounded-sm border border-[#2B2D30]">
+                  <button
+                    type="button"
+                    data-testid="preview-device-free"
+                    title="Serbest (%100 tam alan)"
+                    onClick={() => setDevicePreset('free')}
+                    className={`px-1.5 py-0.5 rounded-sm text-[10.5px] transition-colors cursor-pointer ${
+                      devicePreset === 'free'
+                        ? 'bg-[#2B313A] text-[#E2E4E8]'
+                        : 'text-[#8F939B] hover:text-[#D4D6DC]'
+                    }`}
+                  >
+                    Serbest
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="preview-device-desktop"
+                    title="Masaüstü (1280×800)"
+                    onClick={() => setDevicePreset('desktop')}
+                    className={`p-1 rounded-sm transition-colors cursor-pointer ${
+                      devicePreset === 'desktop'
+                        ? 'bg-[#2B313A] text-[#E2E4E8]'
+                        : 'text-[#8F939B] hover:text-[#D4D6DC]'
+                    }`}
+                  >
+                    <Monitor className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="preview-device-tablet"
+                    title="Tablet (768×1024)"
+                    onClick={() => setDevicePreset('tablet')}
+                    className={`p-1 rounded-sm transition-colors cursor-pointer ${
+                      devicePreset === 'tablet'
+                        ? 'bg-[#2B313A] text-[#E2E4E8]'
+                        : 'text-[#8F939B] hover:text-[#D4D6DC]'
+                    }`}
+                  >
+                    <Tablet className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="preview-device-mobile"
+                    title="Mobil (390×844)"
+                    onClick={() => setDevicePreset('mobile')}
+                    className={`p-1 rounded-sm transition-colors cursor-pointer ${
+                      devicePreset === 'mobile'
+                        ? 'bg-[#2B313A] text-[#E2E4E8]'
+                        : 'text-[#8F939B] hover:text-[#D4D6DC]'
+                    }`}
+                  >
+                    <Smartphone className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {devicePreset !== 'free' && (
+                  <select
+                    aria-label="Cihaz ön izleme yakınlaştırma oranı"
+                    value={zoomPercent}
+                    onChange={(e) => setZoomPercent(Number(e.target.value))}
+                    className="h-6 px-1.5 text-[10.5px] font-mono bg-[#18191B] border border-[#2F3136] rounded-sm text-[#CCCCCC] focus:outline-none focus:border-[#3B6EA5]"
+                  >
+                    <option value={50}>%50</option>
+                    <option value={75}>%75</option>
+                    <option value={90}>%90</option>
+                    <option value={100}>%100</option>
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="preview-inspect-toggle"
+                  disabled={!loopbackInfo}
+                  title={
+                    loopbackInfo
+                      ? 'Öğeyi İncele (Ön izlemede bir öğeye tıklayınca koddaki satırına zıplar)'
+                      : 'Öğeyi İncele için proje disk klasörü açık olmalıdır'
+                  }
+                  onClick={() => setInspectMode((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-sm border text-[10.5px] transition-colors shrink-0 ${
+                    !loopbackInfo
+                      ? 'opacity-40 cursor-not-allowed border-transparent text-[#7E828C]'
+                      : inspectMode
+                        ? 'bg-[#1E3552] border-[#3B82F6] text-[#BFDBFE] cursor-pointer'
+                        : 'bg-[#18191B] border-[#2F3136] text-[#B8BCC4] hover:text-white cursor-pointer'
+                  }`}
+                >
+                  <Crosshair className="w-3 h-3" />
+                  <span className="hidden xl:inline">İncele</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="preview-reload-btn"
+                  title="Ön İzlemeyi Yenile"
+                  onClick={() => setManualReloadTick((t) => t + 1)}
+                  className="p-1 rounded-sm border border-[#2F3136] bg-[#18191B] text-[#B8BCC4] hover:text-white transition-colors cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+
+                {project.diskRootPath && activeHtmlFile && onLaunchExternalPreview && (
+                  <button
+                    type="button"
+                    data-testid="preview-open-external-btn"
+                    title="Harici Sistem Tarayıcısında Aç"
+                    onClick={() => onLaunchExternalPreview(activeHtmlFile.path)}
+                    className="p-1 rounded-sm border border-[#2F3136] bg-[#18191B] text-[#B8BCC4] hover:text-white transition-colors cursor-pointer shrink-0"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="hidden 2xl:inline font-mono text-[10.5px] text-[#777B84]">
+                  {project.document.canvasWidth}×{project.document.canvasHeight}
+                </span>
+                <select
+                  aria-label="Tuval yakınlaştırma oranı"
+                  value={zoomPercent}
+                  onChange={(e) => setZoomPercent(Number(e.target.value))}
+                  className="h-6 px-1.5 text-[10.5px] font-mono bg-[#18191B] border border-[#2F3136] rounded-sm text-[#CCCCCC] focus:outline-none focus:border-[#3B6EA5]"
+                >
+                  <option value={75}>%75</option>
+                  <option value={90}>%90</option>
+                  <option value={100}>%100</option>
+                  <option value={125}>%125</option>
+                </select>
+                <button
+                  type="button"
+                  aria-label="Hizalama ızgarasını aç/kapat"
+                  title="Hizalama Izgarası"
+                  onClick={() => setShowGrid(!showGrid)}
+                  className={`p-1 rounded-sm border transition-colors cursor-pointer shrink-0 ${
+                    showGrid
+                      ? 'bg-[#282A2F] border-[#3A3E46] text-[#DCDFE6]'
+                      : 'bg-transparent border-transparent text-[#7E828C] hover:text-[#DCDFE6]'
+                  }`}
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Canvas Workspace Surface */}
+        {/* Canvas or Real-Browser Preview Surface */}
+        {useRealBrowserPreview ? (
+          <div className="flex-1 min-h-0 flex flex-col bg-[#141517] overflow-hidden">
+            {devicePreset === 'free' ? (
+              <div className="flex-1 min-h-0 w-full relative bg-white">
+                {liveBrowserIframeSrc ? (
+                  <iframe
+                    ref={liveIframeRef}
+                    title="Canlı Gerçek Tarayıcı Ön İzlemesi"
+                    data-testid="real-browser-live-iframe"
+                    sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
+                    src={liveBrowserIframeSrc}
+                    onLoad={() => postInspectModeToIframe(inspectMode)}
+                    className="w-full h-full border-0 block bg-white"
+                  />
+                ) : (
+                  <iframe
+                    ref={liveIframeRef}
+                    title="Canlı HTML Ön İzlemesi (Fallback)"
+                    data-testid="real-browser-fallback-iframe"
+                    sandbox="allow-scripts allow-forms allow-modals"
+                    srcDoc={activeHtmlContent}
+                    className="w-full h-full border-0 block bg-white"
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 overflow-auto p-5 flex bg-[#151618] ide-grid-bg">
+                <div
+                  className="m-auto shrink-0 border border-[#34373E] rounded-md shadow-2xl bg-[#1E1F22] overflow-hidden"
+                  style={{
+                    width: deviceFrameDims?.w ?? 1280,
+                    transform: zoomPercent !== 100 ? `scale(${zoomPercent / 100})` : undefined,
+                    transformOrigin: 'top center',
+                  }}
+                >
+                  <div className="h-6 px-2.5 bg-[#23252A] border-b border-[#30333A] flex items-center justify-between text-[10.5px] font-mono text-[#9DA0A8]">
+                    <span>{activeHtmlFile?.path}</span>
+                    <span>{deviceFrameDims?.label}</span>
+                  </div>
+                  <div style={{ width: deviceFrameDims?.w ?? 1280, height: deviceFrameDims?.h ?? 800 }}>
+                    {liveBrowserIframeSrc ? (
+                      <iframe
+                        ref={liveIframeRef}
+                        title="Canlı Gerçek Tarayıcı Ön İzlemesi"
+                        data-testid="real-browser-live-iframe"
+                        sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
+                        src={liveBrowserIframeSrc}
+                        onLoad={() => postInspectModeToIframe(inspectMode)}
+                        className="w-full h-full border-0 block bg-white"
+                      />
+                    ) : (
+                      <iframe
+                        ref={liveIframeRef}
+                        title="Canlı HTML Ön İzlemesi (Fallback)"
+                        data-testid="real-browser-fallback-iframe"
+                        sandbox="allow-scripts allow-forms allow-modals"
+                        srcDoc={activeHtmlContent}
+                        className="w-full h-full border-0 block bg-white"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Preview Console Drawer */}
+            <div className="border-t border-[#2B2D30] bg-[#1A1B1E] shrink-0">
+              <div className="h-6 px-2.5 flex items-center justify-between text-[11px] font-mono text-[#9DA0A8]">
+                <button
+                  type="button"
+                  data-testid="preview-console-toggle"
+                  onClick={() => setConsoleOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 hover:text-[#E2E4E8] cursor-pointer"
+                >
+                  <Terminal className="w-3 h-3 text-[#7E828C]" />
+                  <span>Ön İzleme Konsolu ({previewConsoleEntries.length})</span>
+                  {previewConsoleErrorCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-xs bg-[#4C1D24] text-[#FCA5A5] text-[10px]">
+                      {previewConsoleErrorCount} hata
+                    </span>
+                  )}
+                  {consoleOpen ? (
+                    <ChevronDown className="w-3 h-3" />
+                  ) : (
+                    <ChevronUp className="w-3 h-3" />
+                  )}
+                </button>
+                <div className="flex items-center gap-2">
+                  {previewConsoleEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewConsoleEntries([])}
+                      className="text-[10.5px] text-[#858992] hover:text-[#DCDFE6] cursor-pointer"
+                    >
+                      Temizle
+                    </button>
+                  )}
+                </div>
+              </div>
+              {consoleOpen && (
+                <div
+                  data-testid="preview-console-list"
+                  className="h-32 overflow-y-auto border-t border-[#26282C] bg-[#141517] px-2.5 py-1.5 font-mono text-[11px] space-y-1"
+                >
+                  {previewConsoleEntries.length === 0 ? (
+                    <div className="text-[#6E727A]">Henüz konsol çıktısı veya hata yok.</div>
+                  ) : (
+                    previewConsoleEntries.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className={`flex items-start justify-between gap-2 ${
+                          entry.level === 'error'
+                            ? 'text-[#F87171]'
+                            : entry.level === 'warn'
+                              ? 'text-[#FBBF24]'
+                              : 'text-[#CBD5E1]'
+                        }`}
+                      >
+                        <div className="min-w-0 break-all">
+                          <span className="text-[#64748B] mr-1.5">[{entry.time}]</span>
+                          <span className="uppercase text-[10px] mr-1.5">[{entry.level}]</span>
+                          <span>{entry.message}</span>
+                        </div>
+                        {entry.line && activeHtmlFile && onJumpToSourceLine && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToSourceLine(activeHtmlFile.path, entry.line!)}
+                            className="shrink-0 text-[10.5px] text-[#60A5FA] hover:underline cursor-pointer"
+                          >
+                            :{entry.line}
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
         <div
           onMouseMove={handleWorkspacePointerMove}
           onMouseUp={handleWorkspacePointerUp}
@@ -1140,6 +1587,29 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
                   srcDoc={liveDomHtml}
                   className="w-full h-full border-0 block"
                 />
+              ) : designerMode === 'design' && isFreeformHtml && project.document.nodes.length === 0 ? (
+                <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-3">
+                  <Code2 className="w-7 h-7 text-[#60A5FA]" />
+                  <div className="text-xs font-medium text-[#E2E4E8]">
+                    Bu dosya serbest HTML/CSS içeriyor
+                  </div>
+                  <p className="text-[11px] text-[#8F939B] max-w-[280px] leading-relaxed">
+                    Dışarıdan yapıştırılan HTML, Bootstrap, CSS ve yerel görselleri tarayıcıdaki
+                    birebir görünümüyle görmek için Canlı Ön İzleme modunu kullanın.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="switch-to-live-preview-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeDesignerMode('live');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-[#26352B] hover:bg-[#2F4637] border border-[#3E624A] text-[11.5px] font-medium text-[#B7E4C1] cursor-pointer transition-colors"
+                  >
+                    <Play className="w-3 h-3" />
+                    Canlı Ön İzlemeye Geç
+                  </button>
+                </div>
               ) : (
                 project.document.nodes.map((node) => {
                 if (!node.visible) return null;
@@ -1313,26 +1783,35 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
             )}
           </div>
         </div>
+        )}
 
         {/* Designer Status Strip */}
         <div className="h-6 px-3 bg-[#1E1F22] border-t border-[#2B2D30] flex items-center justify-between text-[11px] text-[#858992] font-mono shrink-0">
           <span className="truncate">
-            {activeTool !== 'pointer'
-              ? `Yerleştirme Aracı: ${activeTool} (Tuvale tıklayın)`
-              : designerMode === 'design'
-                ? 'Tasarım Modu'
-                : designerMode === 'blueprint'
-                  ? 'Blueprint Şema'
-                  : 'Canlı Çalıştırma'}
+            {useRealBrowserPreview
+              ? `Gerçek Tarayıcı Ön İzleme · ${activeHtmlFile?.path ?? ''}${inspectMode ? ' · İnceleme Aktif' : ''}`
+              : activeTool !== 'pointer'
+                ? `Yerleştirme Aracı: ${activeTool} (Tuvale tıklayın)`
+                : designerMode === 'design'
+                  ? 'Tasarım Modu'
+                  : designerMode === 'blueprint'
+                    ? 'Blueprint Şema'
+                    : 'Canlı Çalıştırma'}
           </span>
           <span className="shrink-0">
-            {selectedNode
-              ? `${selectedNode.id} · ${selectedNode.x},${selectedNode.y} · ${selectedNode.width}×${selectedNode.height}`
-              : `Form · ${project.document.canvasWidth}×${project.document.canvasHeight}`}
+            {useRealBrowserPreview
+              ? deviceFrameDims
+                ? deviceFrameDims.label
+                : 'Serbest · %100'
+              : selectedNode
+                ? `${selectedNode.id} · ${selectedNode.x},${selectedNode.y} · ${selectedNode.width}×${selectedNode.height}`
+                : `Form · ${project.document.canvasWidth}×${project.document.canvasHeight}`}
           </span>
         </div>
       </div>
 
+      {!useRealBrowserPreview && (
+      <>
       {/* VERTICAL RESIZE SASH BETWEEN DESIGNER CANVAS AND RIGHT DOCK */}
       <div
         role="separator"
@@ -1830,6 +2309,8 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
           </div>
         </div>
       </aside>
+      </>
+      )}
     </div>
   );
 };

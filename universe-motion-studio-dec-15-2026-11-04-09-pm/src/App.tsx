@@ -26,6 +26,11 @@ import {
   parseCodeToDocument,
 } from './engine/codeSync';
 import {
+  isFreeformHtmlDocument,
+  isHtmlFilePath,
+  shouldRunSchemaSyncOnSave,
+} from './engine/livePreviewHelpers';
+import {
   clampPanelLayout,
   DEFAULT_PANEL_LAYOUT,
   DEFAULT_PREFERENCES,
@@ -192,6 +197,10 @@ export default function App() {
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
   const [highlightReason, setHighlightReason] = useState<string | null>(null);
   const [designerMode, setDesignerMode] = useState<'design' | 'blueprint' | 'live'>('design');
+  const [liveDraftBuffers, setLiveDraftBuffers] = useState<Record<string, string>>({});
+  const [previewSyncRevision, setPreviewSyncRevision] = useState<number>(0);
+  const manualDesignerModeFilesRef = useRef<Record<string, boolean>>({});
+  const lastPreviewProjectKeyRef = useRef<string>('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('commands');
   const [autoSave, setAutoSave] = useState<boolean>(() => {
@@ -1036,6 +1045,124 @@ export default function App() {
     appendLog('Designer', 'warn', `"${nodeId}" bileşeni görsel şemadan ve kaynak koddan kaldırıldı.`);
   };
 
+  // Reset manual designer mode overrides when switching projects
+  useEffect(() => {
+    const key = `${project.name}::${project.diskRootPath ?? ''}`;
+    if (lastPreviewProjectKeyRef.current !== key) {
+      lastPreviewProjectKeyRef.current = key;
+      manualDesignerModeFilesRef.current = {};
+      setLiveDraftBuffers({});
+      setPreviewSyncRevision((r) => r + 1);
+    }
+  }, [project.name, project.diskRootPath]);
+
+  // Auto-switch to Live Real-Browser Preview when active HTML is freeform (no @node markers)
+  const activeFileObjForPreview = useMemo(
+    () => project.files.find((f) => f.path === activeFilePath) || project.files[0],
+    [project.files, activeFilePath]
+  );
+  const activePreviewContent = activeFileObjForPreview
+    ? liveDraftBuffers[activeFileObjForPreview.path] ?? activeFileObjForPreview.content
+    : '';
+
+  useEffect(() => {
+    if (!activeFileObjForPreview) return;
+    const isFreeform = isFreeformHtmlDocument(
+      activeFileObjForPreview.path,
+      activePreviewContent,
+      project.document.nodes.length
+    );
+    if (isFreeform && !manualDesignerModeFilesRef.current[activeFileObjForPreview.path]) {
+      setDesignerMode('live');
+    }
+  }, [
+    activeFileObjForPreview?.path,
+    activePreviewContent,
+    project.document.nodes.length,
+  ]);
+
+  // Debounced sync of unsaved web buffers (.html/.htm/.css/.js) to LocalWebPreviewServer
+  useEffect(() => {
+    if (!isTauriRuntime() || !project.diskRootPath) return;
+    const webBuffers: Record<string, string> = {};
+    for (const f of project.files) {
+      const lower = f.path.toLowerCase();
+      if (
+        lower.endsWith('.html') ||
+        lower.endsWith('.htm') ||
+        lower.endsWith('.css') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.mjs')
+      ) {
+        webBuffers[f.path] = liveDraftBuffers[f.path] ?? f.content;
+      }
+    }
+    for (const [draftPath, draftContent] of Object.entries(liveDraftBuffers)) {
+      const lower = draftPath.toLowerCase();
+      if (
+        lower.endsWith('.html') ||
+        lower.endsWith('.htm') ||
+        lower.endsWith('.css') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.mjs')
+      ) {
+        webBuffers[draftPath] = draftContent;
+      }
+    }
+    if (Object.keys(webBuffers).length === 0) return;
+
+    let cancelled = false;
+    const root = project.diskRootPath;
+    const timer = window.setTimeout(() => {
+      void studioApi
+        .studioSyncPreviewBuffers(root, webBuffers)
+        .then(() => {
+          if (!cancelled) {
+            setPreviewSyncRevision((r) => r + 1);
+          }
+        })
+        .catch(() => {});
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [project.diskRootPath, project.files, liveDraftBuffers]);
+
+  const handleUserChangeDesignerMode = (nextMode: 'design' | 'blueprint' | 'live') => {
+    if (activeFileObjForPreview) {
+      manualDesignerModeFilesRef.current[activeFileObjForPreview.path] = true;
+    }
+    setDesignerMode(nextMode);
+  };
+
+  const handleJumpToSourceLine = (filePath: string, line: number) => {
+    if (!filePath || line <= 0) return;
+    setActiveFilePath(filePath);
+    setHighlightedLine(line);
+    setHighlightReason(`Ön İzleme İnceleyici -> ${filePath}:${line}`);
+  };
+
+  const handleLaunchExternalPreview = async (entryRelPath: string) => {
+    if (!isTauriRuntime() || !project.diskRootPath) {
+      appendLog('Build', 'warn', 'Harici tarayıcı ön izlemesi için proje disk klasörü açık olmalıdır.');
+      return;
+    }
+    try {
+      const res = await studioApi.launchWebPreview(project.diskRootPath, entryRelPath, true);
+      appendLog(
+        'Build',
+        'success',
+        `Harici tarayıcıda açıldı: ${res.url}${
+          res.openedInBrowser ? '' : ` (${res.browserMessage})`
+        }`
+      );
+    } catch (err) {
+      appendLog('Build', 'error', `Harici ön izleme açılamadı: ${formatStudioError(err)}`);
+    }
+  };
+
   // Code-to-Visual Bi-directional Sync & Disk Save
   const handleCodeChangeAndSync = async (
     filePath: string,
@@ -1044,8 +1171,7 @@ export default function App() {
     const targetFile = project.files.find((f) => f.path === filePath);
     if (!targetFile) return false;
 
-    const hasVisualAnnotations =
-      project.document.nodes.length > 0 || newContent.includes('@node');
+    const hasVisualAnnotations = shouldRunSchemaSyncOnSave(newContent);
 
     if (targetFile.isEntryUi && hasVisualAnnotations) {
       if (isTauriRuntime()) {
@@ -1125,7 +1251,15 @@ export default function App() {
       files: prev.files.map((f) => (f.path === filePath ? { ...f, content: newContent } : f)),
     }));
     await persistFilesToDisk(project.diskRootPath, [{ path: filePath, content: newContent }]);
-    appendLog('BlazeCore', 'info', `${filePath} kaydedildi${project.diskRootPath ? ' (Disk)' : ''}.`);
+    if (targetFile.isEntryUi && isHtmlFilePath(filePath) && !hasVisualAnnotations) {
+      appendLog(
+        'BlazeCore',
+        'info',
+        `${filePath} serbest HTML olarak korundu ve kaydedildi (ui.schema.json üzerine yazılmadı).`
+      );
+    } else {
+      appendLog('BlazeCore', 'info', `${filePath} kaydedildi${project.diskRootPath ? ' (Disk)' : ''}.`);
+    }
     return true;
   };
 
@@ -2035,6 +2169,7 @@ export default function App() {
                 showMinimap={showMinimap}
                 onPluginsChanged={reloadInstalledPlugins}
                 onExecutePluginCommand={handleExecutePluginCommand}
+                onDraftsChanged={setLiveDraftBuffers}
               />
             </div>
 
@@ -2078,7 +2213,12 @@ export default function App() {
                     onDeleteNode={handleDeleteNode}
                     onTriggerLiveEvent={handleTriggerLiveEvent}
                     designerMode={designerMode}
-                    onChangeDesignerMode={setDesignerMode}
+                    onChangeDesignerMode={handleUserChangeDesignerMode}
+                    activeFilePath={activeFilePath}
+                    liveDraftBuffers={liveDraftBuffers}
+                    previewSyncRevision={previewSyncRevision}
+                    onJumpToSourceLine={handleJumpToSourceLine}
+                    onLaunchExternalPreview={handleLaunchExternalPreview}
                     rightDockWidth={panelLayout.rightDockWidth}
                     onResizeRightDock={(nextW) => updateLayout({ rightDockWidth: nextW })}
                     toolboxHeightPercent={panelLayout.toolboxHeightPercent}
