@@ -157,6 +157,14 @@ export interface WebPreviewLaunchResult {
   port: number;
   openedInBrowser: boolean;
   browserMessage: string;
+  previewToken: string;
+}
+
+export interface PickedAssetResult {
+  relativePath: string;
+  workspaceRelPath: string;
+  copiedIntoProject: boolean;
+  fileName: string;
 }
 
 export interface WorkspaceSearchMatch {
@@ -972,6 +980,21 @@ export const studioApi = {
       workspaceRoot,
       relativeEntry,
       openExternalBrowser,
+    }),
+  studioSyncPreviewBuffers: (workspaceRoot: string, files: Record<string, string>) =>
+    invokeStudioCommand<void>('studio_sync_preview_buffers', {
+      workspaceRoot,
+      files,
+    }),
+  studioPickAndImportAsset: (
+    workspaceRoot: string,
+    activeFileRelPath: string,
+    assetKind: 'image' | 'media' | 'any'
+  ) =>
+    invokeStudioCommand<PickedAssetResult | null>('studio_pick_and_import_asset', {
+      workspaceRoot,
+      activeFileRelPath,
+      assetKind,
     }),
   searchInFiles: (rootPath: string, query: string, caseSensitive: boolean, maxResults = 300) =>
     invokeStudioCommand<WorkspaceSearchMatch[]>('fs_search_in_files', {

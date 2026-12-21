@@ -90,6 +90,8 @@ pub fn run() {
             ipc::studio_save_file_as,
             ipc::studio_quit_app,
             ipc::studio_launch_web_preview,
+            ipc::studio_sync_preview_buffers,
+            ipc::studio_pick_and_import_asset,
             ipc::sdk_probe_environment,
             ipc::project_list_recent,
             ipc::project_create,
