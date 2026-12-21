@@ -61,6 +61,7 @@ interface LeftCodePaneProps {
   showMinimap?: boolean;
   onPluginsChanged?: () => void;
   onExecutePluginCommand?: (commandId: string, pluginName: string) => void;
+  onDraftsChanged?: (drafts: Record<string, string>) => void;
 }
 
 export type LeftSidebarTab = 'explorer' | 'search' | 'schema' | 'checkpoints' | 'extensions';
@@ -92,6 +93,7 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
   showMinimap = false,
   onPluginsChanged,
   onExecutePluginCommand,
+  onDraftsChanged,
 }) => {
   const [sidebarTab, setSidebarTab] = useState<LeftSidebarTab>('explorer');
   const [searchReplaceMode, setSearchReplaceMode] = useState(false);
@@ -138,6 +140,34 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
   useEffect(() => {
     setDraftsByPath({});
   }, [project.name, project.diskRootPath]);
+
+  useEffect(() => {
+    onDraftsChanged?.(draftsByPath);
+  }, [draftsByPath, onDraftsChanged]);
+
+  const workspaceAssetFiles = useMemo(() => {
+    const byPath = new Map<string, (typeof project.files)[number]>();
+    for (const f of project.files) {
+      byPath.set(f.path, f);
+    }
+    const walkTree = (nodes: ActiveFileTreeNode[] | undefined) => {
+      if (!nodes) return;
+      for (const node of nodes) {
+        if (node.isDir) {
+          walkTree(node.children);
+        } else if (!byPath.has(node.path)) {
+          byPath.set(node.path, {
+            path: node.path,
+            name: node.name,
+            language: 'plaintext',
+            content: '',
+          });
+        }
+      }
+    };
+    walkTree(project.fileTree);
+    return Array.from(byPath.values());
+  }, [project.files, project.fileTree]);
 
   // project-relative paths whose Monaco draft differs from what is loaded from disk
   const dirtyPaths = useMemo(
@@ -1129,9 +1159,22 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
               }
               diagnostics={activeDiagnostics}
               workspaceRoot={project.diskRootPath}
+              workspaceFiles={workspaceAssetFiles}
               readOnly={Boolean(activeFile.readOnly)}
               wordWrap={wordWrap}
               showMinimap={showMinimap}
+              onAssetImported={(res) => {
+                if (res.copiedIntoProject) {
+                  onDiskReload?.();
+                }
+                onGitLog?.(
+                  'success',
+                  res.copiedIntoProject
+                    ? `Varlık projeye kopyalandı: ${res.workspaceRelPath} -> ${res.relativePath}`
+                    : `Varlık yolu eklendi: ${res.relativePath}`
+                );
+              }}
+              onEditorMessage={onGitLog}
               onNavigateToLocation={(relPath, line) => {
                 handleSelectAndOpenTab(relPath);
                 setLspJumpLine({ path: relPath, line });

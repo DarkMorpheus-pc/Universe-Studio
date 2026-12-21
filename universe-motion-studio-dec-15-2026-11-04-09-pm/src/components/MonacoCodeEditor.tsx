@@ -1,7 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import Editor, { loader, OnMount } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
-import type { LspDiagnostic } from '../engine/tauriBridge';
+import type { LspDiagnostic, PickedAssetResult } from '../engine/tauriBridge';
+import { isTauriRuntime, studioApi } from '../engine/tauriBridge';
+import {
+  collectWorkspaceAssetCandidates,
+  detectAssetCompletionContext,
+  type AssetPickerKind,
+} from '../engine/livePreviewHelpers';
+import type { ProjectFile } from '../types/ide';
 import { lspClient } from '../engine/lspClient';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
 import jsonWorker from 'monaco-editor/language/json/json.worker?worker';
@@ -33,6 +40,7 @@ interface MonacoCodeEditorProps {
   highlightedLine: number | null;
   diagnostics?: LspDiagnostic[];
   workspaceRoot?: string;
+  workspaceFiles?: ProjectFile[];
   readOnly?: boolean;
   wordWrap?: boolean;
   showMinimap?: boolean;
@@ -40,6 +48,8 @@ interface MonacoCodeEditorProps {
   onSaveShortcut: (latestValue: string) => void;
   onCursorChange?: (line: number, column: number) => void;
   onNavigateToLocation?: (relativePath: string, line: number, column: number) => void;
+  onAssetImported?: (result: PickedAssetResult) => void;
+  onEditorMessage?: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
 export function resolveMonacoLanguage(filePath: string, fallbackLang?: string): string {
@@ -69,6 +79,7 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
   highlightedLine,
   diagnostics,
   workspaceRoot,
+  workspaceFiles,
   readOnly = false,
   wordWrap = false,
   showMinimap = false,
@@ -76,6 +87,8 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
   onSaveShortcut,
   onCursorChange,
   onNavigateToLocation,
+  onAssetImported,
+  onEditorMessage,
 }) => {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const decorationsRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
@@ -83,6 +96,16 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
   onSaveRef.current = onSaveShortcut;
   const onCursorRef = useRef(onCursorChange);
   onCursorRef.current = onCursorChange;
+  const workspaceRootRef = useRef(workspaceRoot);
+  workspaceRootRef.current = workspaceRoot;
+  const filePathRef = useRef(filePath);
+  filePathRef.current = filePath;
+  const workspaceFilesRef = useRef<ProjectFile[]>(workspaceFiles ?? []);
+  workspaceFilesRef.current = workspaceFiles ?? [];
+  const onAssetImportedRef = useRef(onAssetImported);
+  onAssetImportedRef.current = onAssetImported;
+  const onEditorMessageRef = useRef(onEditorMessage);
+  onEditorMessageRef.current = onEditorMessage;
 
   const applyHighlightLine = (
     editor: monaco.editor.IStandaloneCodeEditor,
@@ -312,6 +335,159 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
     };
   }, [workspaceRoot, filePath, language, onNavigateToLocation]);
 
+  // Register "Dosyalarda seç..." native asset picker command and src/href/url completion provider
+  useEffect(() => {
+    const monacoLang = resolveMonacoLanguage(filePath, language);
+    if (
+      monacoLang !== 'html' &&
+      monacoLang !== 'javascript' &&
+      monacoLang !== 'typescript' &&
+      monacoLang !== 'css' &&
+      monacoLang !== 'scss'
+    ) {
+      return;
+    }
+
+    const matchModel = (model: monaco.editor.ITextModel): boolean => {
+      const p = model.uri.path.replace(/^\/+/, '');
+      return p === filePath || p.endsWith(`/${filePath}`);
+    };
+
+    const cmdId = `universe.pickAssetFile.${monacoLang}`;
+    const cmdDisp = monaco.editor.registerCommand(
+      cmdId,
+      async (
+        _accessor,
+        payload?: {
+          lineNumber: number;
+          replaceStartColumn: number;
+          replaceEndColumn: number;
+          needsQuotes: boolean;
+          assetKind: AssetPickerKind;
+        }
+      ) => {
+        const editor = editorRef.current;
+        const root = workspaceRootRef.current;
+        const currentFilePath = filePathRef.current;
+        if (!editor || !root || !isTauriRuntime() || !payload) return;
+
+        try {
+          const picked = await studioApi.studioPickAndImportAsset(
+            root,
+            currentFilePath,
+            payload.assetKind
+          );
+          if (!picked) {
+            return;
+          }
+          const model = editor.getModel();
+          if (!model || model.isDisposed()) return;
+          const insertedText = payload.needsQuotes
+            ? `"${picked.relativePath}"`
+            : picked.relativePath;
+          const replaceRange = new monaco.Range(
+            payload.lineNumber,
+            payload.replaceStartColumn,
+            payload.lineNumber,
+            payload.replaceEndColumn
+          );
+          editor.executeEdits('universe-asset-picker', [
+            {
+              range: replaceRange,
+              text: insertedText,
+              forceMoveMarkers: true,
+            },
+          ]);
+          const endCol = payload.replaceStartColumn + insertedText.length;
+          editor.setPosition({ lineNumber: payload.lineNumber, column: endCol });
+          editor.focus();
+          onAssetImportedRef.current?.(picked);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          onEditorMessageRef.current?.('error', `Görsel seçme hatası: ${msg}`);
+        }
+      }
+    );
+
+    const assetCompDisp = monaco.languages.registerCompletionItemProvider(monacoLang, {
+      triggerCharacters: ['=', '"', "'", '/', '(', '.'],
+      provideCompletionItems(model, position) {
+        if (!matchModel(model)) return { suggestions: [] };
+        const lineContent = model.getLineContent(position.lineNumber);
+        const linePrefix = lineContent.slice(0, position.column - 1);
+        const ctx = detectAssetCompletionContext(linePrefix, monacoLang);
+        if (!ctx) return { suggestions: [] };
+
+        const replaceStartColumn = Math.max(1, position.column - ctx.replaceStartColumnOffset);
+        const replaceRange = new monaco.Range(
+          position.lineNumber,
+          replaceStartColumn,
+          position.lineNumber,
+          position.column
+        );
+        const zeroRange = new monaco.Range(
+          position.lineNumber,
+          position.column,
+          position.lineNumber,
+          position.column
+        );
+
+        const suggestions: monaco.languages.CompletionItem[] = [];
+
+        if (workspaceRootRef.current && isTauriRuntime()) {
+          suggestions.push({
+            label: 'Dosyalarda seç...',
+            kind: monaco.languages.CompletionItemKind.Folder,
+            detail: 'Klasörlerden görsel/dosya seç ve yolu otomatik tamamla',
+            documentation:
+              'Yerel dosya seçiciyi açar; proje dışından seçilen dosyayı projeye kopyalayıp göreli yolu koda ekler.',
+            sortText: '0000',
+            filterText: `${ctx.valuePrefix} Dosyalarda seç`,
+            insertText: '',
+            range: zeroRange,
+            command: {
+              id: cmdId,
+              title: 'Dosyalarda seç...',
+              arguments: [
+                {
+                  lineNumber: position.lineNumber,
+                  replaceStartColumn,
+                  replaceEndColumn: position.column,
+                  needsQuotes: ctx.needsQuotes,
+                  assetKind: ctx.kind,
+                },
+              ],
+            },
+          });
+        }
+
+        const candidates = collectWorkspaceAssetCandidates(
+          workspaceFilesRef.current,
+          filePathRef.current,
+          ctx.kind
+        );
+        candidates.forEach((cand, idx) => {
+          const textToInsert = ctx.needsQuotes ? `"${cand.relativePath}"` : cand.relativePath;
+          suggestions.push({
+            label: cand.relativePath,
+            kind: monaco.languages.CompletionItemKind.File,
+            detail: cand.workspacePath,
+            sortText: `0001_${String(idx).padStart(4, '0')}`,
+            insertText: textToInsert,
+            range: replaceRange,
+          });
+        });
+
+        return { suggestions };
+      },
+    });
+
+    return () => {
+      assetCompDisp.dispose();
+      cmdDisp.dispose();
+    };
+  }, [filePath, language]);
+
   useEffect(() => {
     const onCmd = (ev: Event) => {
       const detail = (ev as CustomEvent<{ action: string; line?: number }>).detail;
@@ -430,6 +606,7 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
           bracketPairColorization: { enabled: true },
           padding: { top: 8, bottom: 8 },
           smoothScrolling: true,
+          quickSuggestions: { other: true, comments: false, strings: true },
         }}
       />
     </div>
