@@ -1587,7 +1587,7 @@ export const RightDesignerPane: React.FC<RightDesignerPaneProps> = ({
                   srcDoc={liveDomHtml}
                   className="w-full h-full border-0 block"
                 />
-              ) : designerMode === 'design' && isFreeformHtml && project.document.nodes.length === 0 ? (
+              ) : designerMode === 'design' && isFreeformHtml ? (
                 <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-3">
                   <Code2 className="w-7 h-7 text-[#60A5FA]" />
                   <div className="text-xs font-medium text-[#E2E4E8]">

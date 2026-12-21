@@ -58,7 +58,7 @@ export function resolveMonacoLanguage(filePath: string, fallbackLang?: string): 
   if (lower.endsWith('.jsx') || lower.endsWith('.js')) return 'javascript';
   if (lower.endsWith('.json')) return 'json';
   if (lower.endsWith('.css') || lower.endsWith('.scss')) return 'css';
-  if (lower.endsWith('.html') || lower.endsWith('.vue')) return 'html';
+  if (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.vue')) return 'html';
   if (lower.endsWith('.xml') || lower.endsWith('.csproj') || lower.endsWith('.xaml')) return 'xml';
   if (lower.endsWith('.rs')) return 'rust';
   if (lower.endsWith('.cs')) return 'csharp';
@@ -370,6 +370,9 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
         const root = workspaceRootRef.current;
         const currentFilePath = filePathRef.current;
         if (!editor || !root || !isTauriRuntime() || !payload) return;
+        const modelBefore = editor.getModel();
+        if (!modelBefore || modelBefore.isDisposed()) return;
+        const expectedVersionId = modelBefore.getVersionId();
 
         try {
           const picked = await studioApi.studioPickAndImportAsset(
@@ -381,7 +384,19 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
             return;
           }
           const model = editor.getModel();
-          if (!model || model.isDisposed()) return;
+          if (
+            !model ||
+            model.isDisposed() ||
+            filePathRef.current !== currentFilePath ||
+            model.getVersionId() !== expectedVersionId
+          ) {
+            onEditorMessageRef.current?.(
+              'info',
+              `Varlık hazır (${picked.relativePath}), ancak editör değiştiği için otomatik ekleme atlandı.`
+            );
+            onAssetImportedRef.current?.(picked);
+            return;
+          }
           const insertedText = payload.needsQuotes
             ? `"${picked.relativePath}"`
             : picked.relativePath;
@@ -414,8 +429,19 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
       provideCompletionItems(model, position) {
         if (!matchModel(model)) return { suggestions: [] };
         const lineContent = model.getLineContent(position.lineNumber);
-        const linePrefix = lineContent.slice(0, position.column - 1);
-        const ctx = detectAssetCompletionContext(linePrefix, monacoLang);
+        const currentLinePrefix = lineContent.slice(0, position.column - 1);
+        // Support multi-line HTML/JSX tags (e.g., `<img\n  class="..."\n  src="`) by including up to 8 preceding lines when needed
+        let contextPrefix = currentLinePrefix;
+        if (monacoLang !== 'css' && monacoLang !== 'scss' && !currentLinePrefix.includes('<')) {
+          const startLine = Math.max(1, position.lineNumber - 8);
+          const prevLines: string[] = [];
+          for (let ln = startLine; ln < position.lineNumber; ln++) {
+            prevLines.push(model.getLineContent(ln));
+          }
+          prevLines.push(currentLinePrefix);
+          contextPrefix = prevLines.join('\n');
+        }
+        const ctx = detectAssetCompletionContext(contextPrefix, monacoLang);
         if (!ctx) return { suggestions: [] };
 
         const replaceStartColumn = Math.max(1, position.column - ctx.replaceStartColumnOffset);

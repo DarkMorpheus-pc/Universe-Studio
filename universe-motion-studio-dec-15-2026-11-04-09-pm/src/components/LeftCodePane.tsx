@@ -49,6 +49,7 @@ interface LeftCodePaneProps {
   checkpoints: GitCheckpoint[];
   onDiskRestored?: (result: { applied: number; preRestoreId: string }) => void;
   onDiskReload?: () => void;
+  onRefreshFileTree?: () => void;
   onGitLog?: (level: 'info' | 'success' | 'warn' | 'error', message: string) => void;
   onOpenWorkloads: () => void;
   onOpenSettings: () => void;
@@ -81,6 +82,7 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
   checkpoints,
   onDiskRestored,
   onDiskReload,
+  onRefreshFileTree,
   onGitLog,
   onOpenWorkloads,
   onOpenSettings,
@@ -1165,7 +1167,11 @@ export const LeftCodePane: React.FC<LeftCodePaneProps> = ({
               showMinimap={showMinimap}
               onAssetImported={(res) => {
                 if (res.copiedIntoProject) {
-                  onDiskReload?.();
+                  if (onRefreshFileTree) {
+                    onRefreshFileTree();
+                  } else {
+                    onDiskReload?.();
+                  }
                 }
                 onGitLog?.(
                   'success',

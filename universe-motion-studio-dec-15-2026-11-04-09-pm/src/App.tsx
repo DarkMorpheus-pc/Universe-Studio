@@ -1144,6 +1144,18 @@ export default function App() {
     setHighlightReason(`Ön İzleme İnceleyici -> ${filePath}:${line}`);
   };
 
+  const handleRefreshFileTreeOnly = async () => {
+    const root = activeDiskRootRef.current;
+    if (!isTauriRuntime() || !root) return;
+    try {
+      const nextTree = await studioApi.readTree(root);
+      if (activeDiskRootRef.current !== root) return;
+      setProject((prev) => ({ ...prev, fileTree: nextTree }));
+    } catch {
+      // non-fatal tree refresh failure
+    }
+  };
+
   const handleLaunchExternalPreview = async (entryRelPath: string) => {
     if (!isTauriRuntime() || !project.diskRootPath) {
       appendLog('Build', 'warn', 'Harici tarayıcı ön izlemesi için proje disk klasörü açık olmalıdır.');
@@ -2083,7 +2095,7 @@ export default function App() {
               }))
             }
             onChangeTheme={setActiveTheme}
-            onChangeDesignerMode={setDesignerMode}
+            onChangeDesignerMode={handleUserChangeDesignerMode}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onSaveActiveFile={() => dispatchLeftCmd({ type: 'save-active' })}
@@ -2156,6 +2168,9 @@ export default function App() {
                 }}
                 onDiskReload={() => {
                   if (project.diskRootPath) void handleOpenDiskProject(project.diskRootPath);
+                }}
+                onRefreshFileTree={() => {
+                  void handleRefreshFileTreeOnly();
                 }}
                 onGitLog={(l, m) => appendLog('BlazeCore', l, m)}
                 onOpenWorkloads={() => setScreen('welcome')}

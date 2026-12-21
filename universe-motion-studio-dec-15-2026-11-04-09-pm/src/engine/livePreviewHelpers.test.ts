@@ -59,6 +59,13 @@ test('detectAssetCompletionContext matches HTML, JSX, and CSS asset attributes',
 
   assert.equal(detectAssetCompletionContext('<div class="btn', 'html'), null);
   assert.equal(detectAssetCompletionContext('const x = "foo', 'typescript'), null);
+
+  // Multi-line HTML tag where `<img` started on a previous line
+  const multilineImg = detectAssetCompletionContext('<img\n  class="rounded"\n  src="', 'html');
+  assert.ok(multilineImg);
+  assert.equal(multilineImg.kind, 'image');
+  assert.equal(multilineImg.needsQuotes, false);
+  assert.equal(multilineImg.quoteChar, '"');
 });
 
 test('computeRelativeAssetPath computes clean POSIX relative paths', () => {

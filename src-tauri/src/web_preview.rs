@@ -126,9 +126,15 @@ fn read_regular_file_nofollow(path: &Path, max_bytes: u64) -> std::io::Result<Ve
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut f = opts.open(path)?;
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    f.read_to_end(&mut buf)?;
+    let f = opts.open(path)?;
+    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    f.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds preview limit",
+        ));
+    }
     Ok(buf)
 }
 
@@ -420,6 +426,7 @@ pub(crate) fn transform_preview_html(
     let bytes = html.as_bytes();
     let mut i = 0usize;
     let mut line: usize = 1;
+    let mut last_body_close_offset: Option<usize> = None;
 
     while i < bytes.len() {
         if bytes[i] != b'<' {
@@ -474,7 +481,15 @@ pub(crate) fn transform_preview_html(
             if i < bytes.len() {
                 i += 1;
             }
-            out.push_str(&html[start..i]);
+            let close_tag = &html[start..i];
+            let close_inner = close_tag
+                .trim_start_matches("</")
+                .trim_end_matches('>')
+                .trim();
+            if close_inner.eq_ignore_ascii_case("body") {
+                last_body_close_offset = Some(out.len());
+            }
+            out.push_str(close_tag);
             continue;
         }
 
@@ -567,7 +582,7 @@ pub(crate) fn transform_preview_html(
     }
 
     let bridge = build_preview_bridge_script(token);
-    if let Some(body_close) = find_ascii_case_insensitive(&out, "</body>") {
+    if let Some(body_close) = last_body_close_offset {
         let mut final_html = String::with_capacity(out.len() + bridge.len());
         final_html.push_str(&out[..body_close]);
         final_html.push_str(&bridge);
@@ -1391,5 +1406,21 @@ mod tests {
             h3.to_ascii_lowercase()
                 .contains("referrer-policy: no-referrer")
         );
+    }
+
+    #[test]
+    fn html_bridge_injection_ignores_closing_body_literal_inside_script() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let html = "<html><body><script>var s = \"</body>\";</script><p>ok</p></body></html>";
+        let overlay = HashMap::new();
+        let mut handles = HashMap::new();
+        let out = transform_preview_html(html, "tok1", tmp.path(), &overlay, &mut handles);
+        assert!(
+            out.contains("<script>var s = \"</body>\";</script>"),
+            "script literal corrupted: {out}"
+        );
+        let script_end = out.find("</script>").expect("script end");
+        let bridge_pos = out.find("data-blaze-bridge=\"1\"").expect("bridge injected");
+        assert!(bridge_pos > script_end, "bridge must be injected after script, out={out}");
     }
 }

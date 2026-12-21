@@ -1501,12 +1501,32 @@ pub(crate) fn import_or_resolve_picked_asset(
         .to_string();
 
     let subdir = target_asset_subdir_for_ext(&ext);
+    // Reject any pre-existing symlink along the target asset path components
+    let mut walk = canon_ws.clone();
+    for seg in subdir.split('/') {
+        walk = walk.join(seg);
+        if let Ok(m) = std::fs::symlink_metadata(&walk) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err(StudioError::InvalidPath {
+                    path: walk.display().to_string(),
+                    reason: "Hedef varlık dizini sembolik bağ olamaz.".into(),
+                });
+            }
+        }
+    }
     let dest_dir = canon_ws.join(subdir);
     std::fs::create_dir_all(&dest_dir)?;
+    let canon_dest_dir = std::fs::canonicalize(&dest_dir)?;
+    if !canon_dest_dir.starts_with(&canon_ws) {
+        return Err(StudioError::InvalidPath {
+            path: dest_dir.display().to_string(),
+            reason: "Hedef varlık dizini çalışma alanı dışına çıkıyor.".into(),
+        });
+    }
 
     let mut candidate_name = sanitized;
     let mut counter: usize = 2;
-    while dest_dir.join(&candidate_name).exists() {
+    while std::fs::symlink_metadata(canon_dest_dir.join(&candidate_name)).is_ok() {
         candidate_name = if ext.is_empty() {
             format!("{stem}-{counter}")
         } else {
@@ -1515,7 +1535,8 @@ pub(crate) fn import_or_resolve_picked_asset(
         counter += 1;
     }
 
-    let dest_path = dest_dir.join(&candidate_name);
+    let dest_path = canon_dest_dir.join(&candidate_name);
+    let max_asset_bytes: u64 = 25 * 1024 * 1024;
     let bytes = {
         use std::io::Read;
         let mut opts = std::fs::OpenOptions::new();
@@ -1525,12 +1546,30 @@ pub(crate) fn import_or_resolve_picked_asset(
             use std::os::unix::fs::OpenOptionsExt;
             opts.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut f = opts.open(&canon)?;
-        let mut buf = Vec::with_capacity(meta.len() as usize);
-        f.read_to_end(&mut buf)?;
+        let f = opts.open(&canon)?;
+        let mut buf = Vec::with_capacity(meta.len().min(max_asset_bytes) as usize);
+        f.take(max_asset_bytes + 1).read_to_end(&mut buf)?;
+        if buf.len() as u64 > max_asset_bytes {
+            return Err(StudioError::InvalidPath {
+                path: path_str,
+                reason: "Varlık dosyası 25 MB sınırını aşıyor.".into(),
+            });
+        }
         buf
     };
-    std::fs::write(&dest_path, &bytes)?;
+    {
+        use std::io::Write;
+        let mut wopts = std::fs::OpenOptions::new();
+        wopts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            wopts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut out_file = wopts.open(&dest_path)?;
+        out_file.write_all(&bytes)?;
+        out_file.flush()?;
+    }
 
     let workspace_rel_path = format!("{subdir}/{candidate_name}");
     let relative_path = compute_posix_rel_path(active_file_rel_path, &workspace_rel_path);
@@ -1746,5 +1785,35 @@ mod tests {
                 import_or_resolve_picked_asset(ws.path(), "src/index.html", &link_img).is_err()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_asset_blocks_symlinked_dest_dir_and_dangling_symlink_collision() {
+        // 1. Symlinked assets/images pointing outside workspace must be rejected
+        let ws1 = tempfile::tempdir().expect("ws1");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(ws1.path().join("assets")).expect("mkdir assets");
+        std::os::unix::fs::symlink(outside.path(), ws1.path().join("assets/images"))
+            .expect("symlink dest dir");
+        let ext = tempfile::tempdir().expect("ext");
+        let src_img = ext.path().join("photo.png");
+        std::fs::write(&src_img, b"png-bytes").expect("write src");
+        assert!(
+            import_or_resolve_picked_asset(ws1.path(), "src/index.html", &src_img).is_err(),
+            "symlinked assets/images dir must be rejected"
+        );
+
+        // 2. Dangling symlink at candidate destination must NOT be followed; must skip to -2
+        let ws2 = tempfile::tempdir().expect("ws2");
+        let img_dir = ws2.path().join("assets/images");
+        std::fs::create_dir_all(&img_dir).expect("mkdir images");
+        let outside_target = outside.path().join("pwned.png");
+        std::os::unix::fs::symlink(&outside_target, img_dir.join("photo.png"))
+            .expect("dangling symlink");
+        let res = import_or_resolve_picked_asset(ws2.path(), "src/index.html", &src_img)
+            .expect("must skip dangling symlink to -2");
+        assert_eq!(res.workspace_rel_path, "assets/images/photo-2.png");
+        assert!(!outside_target.exists(), "dangling symlink target must never be created");
     }
 }
